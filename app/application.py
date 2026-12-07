@@ -1,4 +1,5 @@
 import asyncio
+import atexit
 from contextlib import asynccontextmanager
 import mimetypes
 from pathlib import Path
@@ -9,11 +10,14 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.db_runtime import DatabaseRuntime
+from app.core.exceptions import CustomHTTPException
 from app.core.init_app import make_middlewares, register_exceptions, register_routers
 from app.repositories.api_repository import ApiRepository
-from app.services import system_setting_service
+from app.schemas.base import Success
+from app.services import health_service, system_setting_service
 from app.settings import settings
 from app.utils.log_control import init_logging, logger
+from app.utils.minio_utils import StorageUnavailableError, get_storage
 
 
 mimetypes.add_type("image/webp", ".webp")
@@ -38,6 +42,22 @@ def get_frontend_dist_path() -> Path:
     return settings.BASE_DIR / "web" / "dist"
 
 
+def _start_embedded_celery() -> None:
+    """Lazily import and start embedded Celery worker and beat."""
+    from app.celery import start_celery_beat, start_celery_worker
+
+    start_celery_worker()
+    start_celery_beat()
+
+
+def _stop_embedded_celery() -> None:
+    """Lazily stop embedded Celery worker and beat; safe to call multiple times."""
+    from app.celery import stop_celery_beat, stop_celery_worker
+
+    stop_celery_worker()
+    stop_celery_beat()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
@@ -50,6 +70,15 @@ async def lifespan(app: FastAPI):
         async with app.state.db_runtime.activate():
             await system_setting_service.initialize_runtime_settings(app=app)
             logger.info("Runtime settings initialized")
+            if settings.MINIO_ENABLED:
+                try:
+                    await get_storage().ensure_buckets()
+                    logger.info("MinIO buckets ensured")
+                except StorageUnavailableError as exc:
+                    logger.warning(f"MinIO buckets ensure failed, starting in degraded mode: {exc}")
+        if settings.CELERY_AUTOSTART:
+            atexit.register(_stop_embedded_celery)
+            _start_embedded_celery()
         logger.info("Application startup completed")
     except Exception as exc:
         logger.error(f"Application startup failed: {exc}")
@@ -61,6 +90,8 @@ async def lifespan(app: FastAPI):
         logger.warning("Application execution was cancelled; shutting down...")
     finally:
         logger.info("Shutting down application...")
+        if settings.CELERY_AUTOSTART:
+            _stop_embedded_celery()
         db_runtime = getattr(app.state, "db_runtime", None)
         if db_runtime is not None:
             try:
@@ -96,6 +127,13 @@ def create_app() -> FastAPI:
             "version": settings.VERSION,
             "environment": settings.APP_ENV,
         }
+
+    @app.get("/health/deps", summary="依赖健康检查", openapi_extra={"skip_api_catalog": True})
+    async def health_deps():
+        deps = await health_service.collect_deps_health()
+        if "err" in deps.values():
+            raise CustomHTTPException(status_code=503, detail="部分依赖不可用", data=deps)
+        return Success(data=deps)
 
     if settings.is_production and frontend_index_path.exists():
         logger.info(f"Frontend bundle detected at: {frontend_dist_path}")

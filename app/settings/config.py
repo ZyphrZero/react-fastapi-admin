@@ -113,16 +113,35 @@ class Settings(BaseSettings):
     DB_DATABASE_SCHEMA: str = Field(default="public", description="数据库模式名")
     DB_CHARSET: str = Field(default="utf8mb4", description="数据库字符集")
 
-    # Redis 配置
+    # Redis settings (disabled by default; install optional extra `redis` when enabling).
     REDIS_ENABLED: bool = Field(default=False, description="是否启用 Redis")
-    REDIS_HOST: str = Field(default="127.0.0.1", description="Redis 主机")
-    REDIS_PORT: int = Field(default=63790, description="Redis 端口")
-    REDIS_DB: int = Field(default=5, description="Redis 数据库索引")
-    REDIS_PASSWORD: str = Field(default="123456", description="Redis 密码")
-    REDIS_PREFIX: str = Field(default="react-fastapi:", description="Redis 前缀")
+    REDIS_HOST: str = Field(default="localhost", description="Redis 主机")
+    REDIS_PORT: int = Field(default=6379, description="Redis 端口")
+    REDIS_DB: int = Field(default=0, description="Redis 数据库索引")
+    REDIS_PASSWORD: str = Field(default="", description="Redis 密码")
+    REDIS_PREFIX: str = Field(default="rbac:", description="Redis 键前缀")
+    AUTH_USER_CACHE_TTL: int = Field(default=600, description="认证用户缓存 TTL（秒），REDIS_ENABLED 时生效")
 
     # Date and time formatting.
     DATETIME_FORMAT: str = Field(default="%Y-%m-%d %H:%M:%S", description="日期时间格式")
+
+    # Celery settings (disabled by default; install optional extra `celery` when enabling).
+    CELERY_AUTOSTART: bool = Field(default=False, description="是否随后端进程内嵌启动 Celery worker 与 beat")
+    CELERY_WORKER_CONCURRENCY: int = Field(default=4, description="Celery worker 并发数")
+    CELERY_QUEUES: str = Field(default="default", description="启用的 Celery 队列列表（逗号分隔）")
+    CELERY_RESULT_DB: Optional[int] = Field(default=None, description="Celery 结果后端 Redis DB（留空自动推算）")
+
+    # MinIO object storage settings (disabled by default; install optional extra `minio` when enabling).
+    MINIO_ENABLED: bool = Field(default=False, description="是否启用 MinIO 对象存储")
+    MINIO_ENDPOINT: str = Field(default="localhost:9000", description="MinIO 主机")
+    MINIO_ACCESS_KEY: str = Field(default="", description="MinIO 访问密钥")
+    MINIO_SECRET_KEY: str = Field(default="", description="MinIO 密钥")
+    MINIO_BUCKET_NAME: str = Field(default="app", description="MinIO 默认存储桶名称")
+    MINIO_BUCKET_TMP: str = Field(default="app-tmp", description="MinIO 临时对象桶（按保留期回收）")
+    MINIO_SECURE: bool = Field(default=False, description="MinIO 是否使用 HTTPS")
+    MINIO_URL_EXPIRES: int = Field(default=300, description="预签名 URL 有效期（秒）")
+    MINIO_CONNECTION_TIMEOUT: float = Field(default=5.0, description="MinIO 客户端连接超时（秒）")
+    TMP_RETAIN_HOURS: int = Field(default=48, description="临时对象保留期（小时），超期由回收任务删除")
 
     @field_validator(
         "APP_ENV",
@@ -349,6 +368,32 @@ class Settings(BaseSettings):
         # Ensure the log directory exists. This is required.
         self.logs_path.mkdir(parents=True, exist_ok=True)
         # Note: the storage directory is created only when it is actually needed, not during startup.
+
+    @property
+    def celery_queues(self) -> List[str]:
+        """Parse comma-separated CELERY_QUEUES into a deduplicated list with 'default' fallback."""
+        queues = list(dict.fromkeys(q.strip() for q in self.CELERY_QUEUES.split(",") if q.strip()))
+        if "default" not in queues:
+            queues.insert(0, "default")
+        return queues
+
+    @property
+    def celery_result_db(self) -> int:
+        """Return Redis DB index for Celery result backend without overflowing standard 0..15 range."""
+        if self.CELERY_RESULT_DB is not None:
+            return self.CELERY_RESULT_DB
+        return self.REDIS_DB + 1 if self.REDIS_DB < 15 else self.REDIS_DB
+
+    @property
+    def common_redis_config(self) -> dict:
+        """Return default connection configuration for CustomRedisClient."""
+        return {
+            "host": self.REDIS_HOST,
+            "port": self.REDIS_PORT,
+            "db": self.REDIS_DB,
+            "password": self.REDIS_PASSWORD,
+            "prefix": self.REDIS_PREFIX,
+        }
 
     def get_database_url(self) -> str:
         """Return the database connection URL."""

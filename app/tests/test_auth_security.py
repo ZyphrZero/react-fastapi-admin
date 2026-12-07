@@ -208,7 +208,7 @@ class AuthControlSecurityTestCase(unittest.IsolatedAsyncioTestCase):
             session_version=1,
         )
 
-        with patch("app.core.dependency.user_repository.get", new=AsyncMock(return_value=user)):
+        with patch("app.core.user_cache.user_repository.get", new=AsyncMock(return_value=user)):
             with self.assertRaisesRegex(AuthenticationError, "登录状态已失效"):
                 await AuthControl.is_authed(request, f"Bearer {access_token}")
 

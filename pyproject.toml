@@ -29,6 +29,42 @@ build-backend = "setuptools.build_meta"
 [tool.uv]
 package = false
 
+[project.optional-dependencies]
+redis = [
+    "redis==8.1.0",
+]
+minio = [
+    "minio==7.2.20",
+]
+celery = [
+    "celery==5.6.3",
+    "kombu==5.6.2",
+    "redis==8.1.0",
+]
+mysql = [
+    # Use aiomysql extra to avoid asyncmy BufferError on large rows (>384KB);
+    # cryptography is required by MySQL 8 caching_sha2_password over non-TLS connections.
+    "tortoise-orm[aiomysql]==0.25.4",
+    "cryptography==50.0.1",
+]
+postgres = [
+    "tortoise-orm[asyncpg]==0.25.4",
+]
+infra = [
+    "redis==8.1.0",
+    "minio==7.2.20",
+    "celery==5.6.3",
+    "kombu==5.6.2",
+]
+
+[dependency-groups]
+dev = [
+    "black==26.5.1",
+    "ruff==0.16.9",
+    "isort==9.0.1",
+    "httpx==0.28.1",
+]
+
 [tool.setuptools.packages.find]
 include = ["app*"]
 
@@ -41,12 +77,21 @@ line-length = 120
 target-version = "py311"
 
 [tool.ruff.lint]
-extend-select = []
+# Keep the classic E4/E7/E9/F rule baseline so tool upgrades do not introduce unexpected warnings.
+select = ["E4", "E7", "E9", "F"]
 ignore = ["F403", "F405"]
 
 [tool.isort]
 profile = "black"
 line_length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["app/tests"]
+pythonpath = ["."]
+markers = [
+    "integration: requires external MySQL/PostgreSQL/Redis/MinIO services (run via pytest -m integration)",
+]
+addopts = "-m 'not integration'"
 
 [tool.aerich]
 tortoise_orm = "app.settings.TORTOISE_ORM"

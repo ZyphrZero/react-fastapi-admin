@@ -14,3 +14,11 @@ python-multipart==0.0.22
 starlette==0.52.1
 tortoise-orm==0.25.4
 pillow==11.1.0
+
+# Optional extras (install via `uv sync --extra <name>` or `pip install ".[<name>]"`):
+#   redis    -> redis==8.1.0
+#   minio    -> minio==7.2.20
+#   celery   -> celery==5.6.3, kombu==5.6.2, redis==8.1.0
+#   mysql    -> tortoise-orm[aiomysql]==0.25.4, cryptography==50.0.1
+#   postgres -> tortoise-orm[asyncpg]==0.25.4
+#   infra    -> redis + minio + celery
