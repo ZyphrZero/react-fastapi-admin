@@ -6,7 +6,7 @@ import json
 import asyncio
 import decimal
 from datetime import datetime
-from typing import Optional, Dict, Any, Type
+from typing import Dict, Any, Type
 from tortoise import fields, models
 from tortoise.contrib.pydantic import pydantic_model_creator
 from pydantic import BaseModel as PydanticBaseModel
@@ -179,10 +179,11 @@ class UUIDModel:
 class SoftDeleteMixin:
     """Mixin that adds soft-delete support."""
 
-    is_deleted = fields.BooleanField(default=False, description="是否已删除")
+    is_deleted = fields.BooleanField(default=False, db_index=True, description="是否已删除")
     deleted_at = fields.DatetimeField(null=True, description="删除时间")
 
     def soft_delete(self):
         """Mark the record as soft-deleted."""
         self.is_deleted = True
-        self.deleted_at = datetime.now()
+        # Use timezone-aware local datetime to avoid machine timezone drift.
+        self.deleted_at = datetime.now().astimezone()
