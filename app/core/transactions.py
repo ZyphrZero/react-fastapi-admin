@@ -6,6 +6,8 @@ from typing import AsyncIterator
 from tortoise import Tortoise
 from tortoise.transactions import in_transaction
 
+from app.settings.config import settings
+
 
 @asynccontextmanager
 async def managed_transaction() -> AsyncIterator[None]:
@@ -19,5 +21,6 @@ async def managed_transaction() -> AsyncIterator[None]:
         yield
         return
 
-    async with in_transaction():
+    # Tortoise config always registers sqlite alongside mysql/postgres, so bind the active connection explicitly.
+    async with in_transaction(connection_name=settings.DB_CONNECTION):
         yield
