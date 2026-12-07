@@ -1,5 +1,6 @@
 import json
 import re
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -10,6 +11,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from app.core.ctx import CTX_REQUEST_ID
 from app.models.admin import AuditLog
 from app.repositories.api_repository import ApiRepository
 
@@ -366,4 +368,22 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
         end_time = datetime.now()
         process_time = int((end_time.timestamp() - start_time.timestamp()) * 1000)
         await self.after_request(request, response, process_time)
+        return response
+
+
+_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+class RequestIdMiddleware(BaseHTTPMiddleware):
+    """Propagate a sanitized X-Request-Id via contextvars and echo it on responses."""
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        incoming = (request.headers.get("X-Request-Id") or "").strip()
+        request_id = incoming if _REQUEST_ID_PATTERN.match(incoming) else uuid.uuid4().hex[:16]
+        token = CTX_REQUEST_ID.set(request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            CTX_REQUEST_ID.reset(token)
+        response.headers["X-Request-Id"] = request_id
         return response

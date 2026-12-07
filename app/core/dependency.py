@@ -6,11 +6,18 @@ from fastapi import Depends, Query, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from tortoise.expressions import F
 
+from app.core.ctx import CTX_USER_ID, CTX_USER_NAME
 from app.core.exceptions import AuthenticationError, AuthorizationError, RateLimitError
 from app.models import RateLimitBucket, User
 from app.repositories import api_repository, role_repository, user_repository
 from app.settings import settings
 from app.utils.jwt_utils import decode_token
+
+
+def bind_user_context(user: User) -> None:
+    """Bind authenticated user identity into contextvars for logging and downstream helpers."""
+    CTX_USER_ID.set(user.id)
+    CTX_USER_NAME.set(user.username)
 
 
 class AuthControl:
@@ -178,6 +185,7 @@ class AuthControl:
 
             await cls.enforce_rate_limit(f"{client_ip}:{user_id}")
             request.state.current_user = user
+            bind_user_context(user)
             return user
 
         except (AuthenticationError, AuthorizationError, RateLimitError):

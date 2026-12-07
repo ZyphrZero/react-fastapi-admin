@@ -1,5 +1,6 @@
 from typing import Optional, Dict, Any
-from fastapi import HTTPException, Request, status
+from fastapi import HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.schemas.base import ApiResponse
@@ -75,10 +76,49 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
     return ApiResponse.error(msg="服务器内部错误", data=None)
 
 
+# Optional field-name mapping for 422 validation messages.
+VALIDATION_FIELD_LABELS: dict[str, str] = {}
+
+VALIDATION_TYPE_MESSAGES = {
+    "string_pattern_mismatch": "格式不正确",
+    "string_too_short": "长度不足",
+    "string_too_long": "长度超限",
+    "missing": "为必填项，不能为空",
+    "value_error": "取值无效",
+    "int_parsing": "应为数字",
+    "bool_parsing": "应为布尔值",
+    "json_invalid": "应为合法 JSON",
+}
+
+
+def _validation_message(errors: list) -> str:
+    """Format FastAPI/Pydantic validation errors into readable Chinese text."""
+    parts: list[str] = []
+    for err in errors[:3]:
+        field_path = ".".join(str(loc) for loc in err.get("loc", []) if str(loc) != "body")
+        label = VALIDATION_FIELD_LABELS.get(field_path, field_path or "请求参数")
+        err_type = err.get("type")
+        raw_msg = str(err.get("msg") or "").strip()
+        if err_type == "value_error" and raw_msg:
+            reason = raw_msg.removeprefix("Value error, ").strip() or "取值无效"
+        else:
+            reason = VALIDATION_TYPE_MESSAGES.get(err_type, "不正确")
+        parts.append(f"「{label}」{reason}")
+    return "请求参数有误：" + "；".join(parts) + "。请检查后重试"
+
+
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Convert 422 RequestValidationError responses into unified readable Chinese payloads."""
+    message = _validation_message(exc.errors())
+    logger.warning(f"Validation error - path: {request.url.path}, message: {message}")
+    return ApiResponse.validation_error(msg=message, data=None)
+
+
 # Exception handler mapping.
 exception_handlers = {
     HTTPException: http_exception_handler,
     StarletteHTTPException: starlette_exception_handler,
+    RequestValidationError: validation_exception_handler,
     Exception: global_exception_handler,
 }
 
