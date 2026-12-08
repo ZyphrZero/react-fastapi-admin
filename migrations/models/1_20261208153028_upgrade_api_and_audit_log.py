@@ -4,6 +4,41 @@ RUN_IN_TRANSACTION = True
 
 
 async def upgrade(db: BaseDBAsyncClient) -> str:
+    dialect = getattr(getattr(db, "capabilities", None), "dialect", "sqlite")
+    if dialect == "postgres":
+        return """
+        ALTER TABLE "sys_api" ADD "is_customized" BOOL NOT NULL DEFAULT FALSE;
+        ALTER TABLE "sys_audit_log" ADD "response_headers" JSONB;
+        ALTER TABLE "sys_audit_log" ADD "request_id" VARCHAR(64) NOT NULL DEFAULT '';
+        ALTER TABLE "sys_audit_log" ADD "request_headers" JSONB;
+        ALTER TABLE "sys_audit_log" ADD "request_body" JSONB;
+        ALTER TABLE "sys_audit_log" ADD "error_msg" VARCHAR(500) NOT NULL DEFAULT '';
+        ALTER TABLE "sys_audit_log" ADD "route_path" VARCHAR(255) NOT NULL DEFAULT '';
+        ALTER TABLE "sys_audit_log" ADD "query_params" JSONB;
+        ALTER TABLE "sys_audit_log" ADD "response_code" INT;
+        ALTER TABLE "sys_audit_log" DROP COLUMN "request_args";
+        CREATE INDEX IF NOT EXISTS "idx_sys_api_is_cust_71c599" ON "sys_api" ("is_customized");
+        CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_request_9988d0" ON "sys_audit_log" ("request_id");
+        CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_route_p_c232a8" ON "sys_audit_log" ("route_path");
+        CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_respons_5e61ea" ON "sys_audit_log" ("response_code");"""
+
+    if dialect == "mysql":
+        return """
+        ALTER TABLE `sys_api` ADD `is_customized` BOOL NOT NULL DEFAULT 0;
+        ALTER TABLE `sys_audit_log` ADD `response_headers` JSON;
+        ALTER TABLE `sys_audit_log` ADD `request_id` VARCHAR(64) NOT NULL DEFAULT '';
+        ALTER TABLE `sys_audit_log` ADD `request_headers` JSON;
+        ALTER TABLE `sys_audit_log` ADD `request_body` JSON;
+        ALTER TABLE `sys_audit_log` ADD `error_msg` VARCHAR(500) NOT NULL DEFAULT '';
+        ALTER TABLE `sys_audit_log` ADD `route_path` VARCHAR(255) NOT NULL DEFAULT '';
+        ALTER TABLE `sys_audit_log` ADD `query_params` JSON;
+        ALTER TABLE `sys_audit_log` ADD `response_code` INT;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `request_args`;
+        ALTER TABLE `sys_api` ADD INDEX `idx_sys_api_is_cust_71c599` (`is_customized`);
+        ALTER TABLE `sys_audit_log` ADD INDEX `idx_sys_audit_l_request_9988d0` (`request_id`);
+        ALTER TABLE `sys_audit_log` ADD INDEX `idx_sys_audit_l_route_p_c232a8` (`route_path`);
+        ALTER TABLE `sys_audit_log` ADD INDEX `idx_sys_audit_l_respons_5e61ea` (`response_code`);"""
+
     return """
         ALTER TABLE "sys_api" ADD "is_customized" INT NOT NULL DEFAULT 0 /* 是否自定义描述或模块标签 */;
         ALTER TABLE "sys_audit_log" ADD "response_headers" JSON /* 关键响应头快照 */;
@@ -22,6 +57,24 @@ async def upgrade(db: BaseDBAsyncClient) -> str:
 
 
 async def downgrade(db: BaseDBAsyncClient) -> str:
+    dialect = getattr(getattr(db, "capabilities", None), "dialect", "sqlite")
+    if dialect == "mysql":
+        return """
+        ALTER TABLE `sys_audit_log` DROP INDEX `idx_sys_audit_l_respons_5e61ea`;
+        ALTER TABLE `sys_audit_log` DROP INDEX `idx_sys_audit_l_route_p_c232a8`;
+        ALTER TABLE `sys_audit_log` DROP INDEX `idx_sys_audit_l_request_9988d0`;
+        ALTER TABLE `sys_api` DROP INDEX `idx_sys_api_is_cust_71c599`;
+        ALTER TABLE `sys_api` DROP COLUMN `is_customized`;
+        ALTER TABLE `sys_audit_log` ADD `request_args` JSON;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `response_headers`;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `request_id`;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `request_headers`;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `request_body`;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `error_msg`;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `route_path`;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `query_params`;
+        ALTER TABLE `sys_audit_log` DROP COLUMN `response_code`;"""
+
     return """
         DROP INDEX IF EXISTS "idx_sys_audit_l_respons_5e61ea";
         DROP INDEX IF EXISTS "idx_sys_audit_l_route_p_c232a8";

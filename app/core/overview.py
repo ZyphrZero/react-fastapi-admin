@@ -5,7 +5,9 @@ from collections import Counter
 from datetime import datetime, time, timedelta
 
 from app.models.admin import Api, AuditLog, Role, User
+from app.repositories import api_repository, role_repository
 from app.settings import settings
+from app.utils.datetime_utils import app_today
 
 
 STATUS_DISTRIBUTION_LABELS = {
@@ -77,10 +79,96 @@ def _build_status_distribution(rows: list[dict]) -> list[dict]:
     return distribution
 
 
-async def get_platform_overview() -> dict:
-    today_start = datetime.combine(datetime.now().date(), time.min)
+async def _can_view_global_overview(current_user: User | None) -> bool:
+    if current_user is None or getattr(current_user, "is_superuser", False):
+        return True
+    bundle = await role_repository.list_permissions_for_user(current_user.id)
+    api_ids = bundle.get("api_ids") or []
+    if not api_ids:
+        return False
+    permission_keys = set(await api_repository.list_permission_keys_by_ids(api_ids))
+    return "get/api/v1/auditlog/list" in permission_keys
+
+
+async def get_platform_overview(current_user: User | None = None) -> dict:
+    today = app_today()
+    today_start = datetime.combine(today, time.min)
     today_end = today_start + timedelta(days=1)
     trend_start = today_start - timedelta(days=6)
+
+    has_global_access = await _can_view_global_overview(current_user)
+
+    if not has_global_access and current_user is not None:
+        user_id = current_user.id
+        daily_counts = {(today - timedelta(days=6 - i)).strftime("%Y-%m-%d"): 0 for i in range(7)}
+        today_audit_total, recent_logs, chart_rows = await asyncio.gather(
+            AuditLog.filter(
+                user_id=user_id, created_at__gte=today_start, created_at__lt=today_end, is_deleted=False
+            ).count(),
+            AuditLog.filter(user_id=user_id, is_deleted=False)
+            .only(
+                "id",
+                "username",
+                "module",
+                "summary",
+                "operation_type",
+                "path",
+                "method",
+                "status",
+                "log_level",
+                "response_time",
+                "created_at",
+            )
+            .order_by("-created_at")
+            .limit(8),
+            AuditLog.filter(
+                user_id=user_id, created_at__gte=trend_start, created_at__lt=today_end, is_deleted=False
+            ).values("created_at", "module", "status"),
+        )
+
+        for row in chart_rows:
+            ts = row.get("created_at")
+            if ts:
+                date_key = ts.strftime("%Y-%m-%d") if hasattr(ts, "strftime") else str(ts)[:10]
+                if date_key in daily_counts:
+                    daily_counts[date_key] += 1
+
+        recent_activities = [
+            {
+                "id": log.id,
+                "username": log.username or current_user.username,
+                "module": log.module or "基础模块",
+                "action": log.summary or log.operation_type or f"{log.method} {log.path}",
+                "path": log.path,
+                "method": log.method,
+                "status": log.status,
+                "log_level": log.log_level,
+                "response_time": log.response_time,
+                "created_at": log.created_at.strftime(settings.DATETIME_FORMAT) if log.created_at else None,
+            }
+            for log in recent_logs
+        ]
+
+        return {
+            "scope": "self",
+            "summary": {
+                "user_total": 1,
+                "active_user_total": 1 if current_user.is_active else 0,
+                "role_total": 0,
+                "api_total": 0,
+                "today_audit_total": today_audit_total,
+            },
+            "system": {
+                "app_title": settings.APP_TITLE,
+                "version": settings.VERSION,
+            },
+            "audit_trend": [{"date": date, "count": count} for date, count in daily_counts.items()],
+            "charts": {
+                "module_activity": _build_module_activity(chart_rows),
+                "status_distribution": _build_status_distribution(chart_rows),
+            },
+            "recent_activities": recent_activities,
+        }
 
     (
         user_total,
@@ -97,7 +185,22 @@ async def get_platform_overview() -> dict:
         Role.all().count(),
         Api.all().count(),
         AuditLog.filter(created_at__gte=today_start, created_at__lt=today_end, is_deleted=False).count(),
-        AuditLog.filter(is_deleted=False).order_by("-created_at").limit(8),
+        AuditLog.filter(is_deleted=False)
+        .only(
+            "id",
+            "username",
+            "module",
+            "summary",
+            "operation_type",
+            "path",
+            "method",
+            "status",
+            "log_level",
+            "response_time",
+            "created_at",
+        )
+        .order_by("-created_at")
+        .limit(8),
         AuditLog.get_logs_statistics(days=7),
         AuditLog.filter(created_at__gte=trend_start, created_at__lt=today_end, is_deleted=False).values("module", "status"),
     )
@@ -125,6 +228,7 @@ async def get_platform_overview() -> dict:
     status_distribution = _build_status_distribution(chart_rows)
 
     return {
+        "scope": "global",
         "summary": {
             "user_total": user_total,
             "active_user_total": active_user_total,

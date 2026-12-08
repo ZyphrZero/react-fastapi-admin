@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime
+from tortoise import Tortoise
+from tortoise.expressions import F, Q
 
-from tortoise.expressions import Q
-
-from app.core.exceptions import ValidationError
+from app.core.exceptions import InvalidParameterError, ValidationError
 from app.models.admin import Role, User, generate_user_uuid
 from app.repositories.base import BaseRepository
 from app.schemas.users import UserCreate, UserUpdate
+from app.utils.datetime_utils import app_now
 
 
 class UserRepository(BaseRepository[User, UserCreate, UserUpdate]):
@@ -55,12 +55,23 @@ class UserRepository(BaseRepository[User, UserCreate, UserUpdate]):
                 prefetch_related=["roles"],
             )
 
+        if page < 1:
+            raise InvalidParameterError("页码必须大于0")
+        if page_size < 1:
+            raise InvalidParameterError("页面大小必须大于0")
+        if page_size > 1000:
+            raise InvalidParameterError("页面大小不能超过1000")
+
         query = self.model.filter(search).distinct()
-        all_matching_ids = list(await query.order_by("id").values_list("id", flat=True))
-        deduped_ids = list(dict.fromkeys(int(uid) for uid in all_matching_ids))
-        total = len(deduped_ids)
-        start = (page - 1) * page_size
-        page_ids = deduped_ids[start : start + page_size]
+        total = await query.count()
+        if total == 0:
+            return 0, []
+        page_ids = list(
+            await query.order_by("id")
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+            .values_list("id", flat=True)
+        )
         if not page_ids:
             return total, []
         items = await self.model.filter(id__in=page_ids).order_by("id").prefetch_related("roles")
@@ -78,17 +89,30 @@ class UserRepository(BaseRepository[User, UserCreate, UserUpdate]):
         }
 
     async def update_last_login(self, user_id: int) -> None:
-        user = await self.get_or_raise(user_id, "用户不存在")
-        user.last_login = datetime.now()
-        await user.save()
+        now = app_now()
+        updated = await self.model.filter(id=user_id).update(last_login=now, updated_at=now)
+        if not updated:
+            await self.get_or_raise(user_id, "用户不存在")
 
     async def bump_session_version(self, user: User) -> int:
         user.session_version += 1
         await user.save(update_fields=["session_version", "updated_at"])
         return user.session_version
 
+    async def invalidate_sessions(self, user_id: int) -> None:
+        if not getattr(Tortoise, "_inited", False):
+            return
+        await self.model.filter(id=user_id).update(
+            session_version=F("session_version") + 1,
+            refresh_token_jti=None,
+            updated_at=app_now(),
+        )
+
     async def count_superusers(self) -> int:
         return await self.model.filter(is_superuser=True).count()
+
+    async def count_active_superusers(self) -> int:
+        return await self.model.filter(is_superuser=True, is_active=True).count()
 
     async def assign_roles(self, user: User, role_ids: list[int]) -> None:
         role_objects = await Role.filter(id__in=role_ids).all()

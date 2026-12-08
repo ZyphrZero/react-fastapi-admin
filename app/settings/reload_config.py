@@ -22,7 +22,7 @@ RELOAD_IGNORE_DIRS = [
     ".coverage",  # Ignore coverage data files.
     "htmlcov",  # Ignore coverage report directories.
     "tests",  # Ignore test directories.
-    "logs",  # Ignore log directories.
+    "exports",  # Ignore exported artifacts.
 ]
 
 # Ignored file patterns (regular expressions).

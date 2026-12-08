@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class BaseRole(BaseModel):
@@ -18,15 +18,33 @@ class BaseRole(BaseModel):
 
 
 class RoleCreate(BaseModel):
-    name: str = Field(..., description="角色名称")
-    desc: str = Field("", description="角色描述")
+    name: str = Field(..., min_length=1, max_length=20, description="角色名称")
+    desc: str = Field("", max_length=500, description="角色描述")
     menu_paths: list[str] = Field(default_factory=list, description="菜单权限路径")
     api_ids: list[int] = Field(default_factory=list, description="API权限ID列表")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("角色名称不能为空")
+        return cleaned
 
 
 class RoleUpdate(BaseModel):
     id: int
-    name: Optional[str] = Field(None, description="角色名称")
-    desc: Optional[str] = Field(None, description="角色描述")
+    name: Optional[str] = Field(None, min_length=1, max_length=20, description="角色名称")
+    desc: Optional[str] = Field(None, max_length=500, description="角色描述")
     menu_paths: Optional[list[str]] = Field(None, description="菜单权限路径")
     api_ids: Optional[list[int]] = Field(None, description="API权限ID列表")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("角色名称不能为空")
+        return cleaned

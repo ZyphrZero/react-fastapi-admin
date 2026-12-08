@@ -1,3 +1,4 @@
+import ipaddress
 import time
 from typing import Annotated, Optional, Set
 
@@ -5,6 +6,7 @@ import jwt
 from fastapi import Depends, Query, Request, Security
 from fastapi.routing import get_route_path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from tortoise.exceptions import DoesNotExist, IntegrityError
 from tortoise.expressions import F
 
 from app.core.ctx import CTX_USER_ID, CTX_USER_NAME
@@ -14,6 +16,8 @@ from app.models import RateLimitBucket, User
 from app.repositories import api_repository, role_repository
 from app.settings import settings
 from app.utils.jwt_utils import decode_token
+from app.utils.log_control import logger
+from app.utils.redis_utils import get_common_redis_client
 
 
 def bind_user_context(user: User) -> None:
@@ -30,15 +34,14 @@ class AuthControl:
     _ip_whitelist: Set[str] = set(settings.ip_whitelist)
     _trusted_proxy_ips: Set[str] = set(settings.trusted_proxy_ips)
     _trust_proxy_headers: bool = settings.TRUST_PROXY_HEADERS
+    _last_rate_limit_cleanup: float = 0.0
 
     @classmethod
     async def initialize(cls):
-        """Initialize the authentication controller."""
-        # Reload allowlist configuration.
+        """Reload allowlist and trusted proxy settings without wiping active rate-limit counters."""
         cls._ip_whitelist = set(settings.ip_whitelist)
         cls._trusted_proxy_ips = set(settings.trusted_proxy_ips)
         cls._trust_proxy_headers = settings.TRUST_PROXY_HEADERS
-        await RateLimitBucket.all().delete()
 
     @classmethod
     async def _clear_expired_data(cls, current_time: int) -> None:
@@ -46,61 +49,138 @@ class AuthControl:
         await RateLimitBucket.filter(expires_at__lt=current_time).delete()
 
     @classmethod
-    async def enforce_rate_limit(cls, key: str) -> None:
+    async def _increment_redis_rate_limit(cls, bucket_key: str, ttl_seconds: int) -> int | None:
+        if not settings.REDIS_ENABLED:
+            return None
+        try:
+            client = get_common_redis_client()
+            if client._redis is None:
+                await client.connect()
+            full_key = client._get_key(f"ratelimit:{bucket_key}")
+            count = int(await client._redis.incr(full_key))
+            if count == 1:
+                await client._redis.expire(full_key, ttl_seconds)
+            return count
+        except Exception as exc:
+            logger.warning(f"Redis 限流计数失败，回退数据库计数: {exc}")
+            return None
+
+    @classmethod
+    async def _increment_db_rate_limit(cls, bucket_key: str, expires_at: int) -> int:
+        updated = await RateLimitBucket.filter(bucket_key=bucket_key).update(
+            count=F("count") + 1,
+            expires_at=expires_at,
+        )
+        if not updated:
+            try:
+                entry = await RateLimitBucket.create(bucket_key=bucket_key, count=1, expires_at=expires_at)
+                return int(entry.count)
+            except IntegrityError:
+                await RateLimitBucket.filter(bucket_key=bucket_key).update(
+                    count=F("count") + 1,
+                    expires_at=expires_at,
+                )
+
+        try:
+            entry = await RateLimitBucket.get(bucket_key=bucket_key)
+            return int(entry.count)
+        except DoesNotExist:
+            return 1
+
+    @classmethod
+    async def enforce_rate_limit(
+        cls,
+        key: str,
+        *,
+        max_requests: int | None = None,
+        window_seconds: int | None = None,
+    ) -> None:
         """
-        Enforce request rate limiting.
-        :param key: Rate-limit bucket key.
+        Enforce request rate limiting using Redis (when enabled) or race-safe DB buckets.
         """
         if not settings.RATE_LIMIT_ENABLED:
             return
 
         current_time = int(time.time())
-        max_requests = settings.RATE_LIMIT_MAX_REQUESTS
-        time_window = settings.RATE_LIMIT_WINDOW_SECONDS
+        effective_max = max_requests if max_requests is not None else settings.RATE_LIMIT_MAX_REQUESTS
+        time_window = max(1, window_seconds if window_seconds is not None else settings.RATE_LIMIT_WINDOW_SECONDS)
         bucket = current_time // time_window
         bucket_key = f"{key}:{bucket}"
         expires_at = (bucket + 2) * time_window
 
-        entry, created = await RateLimitBucket.get_or_create(
-            bucket_key=bucket_key,
-            defaults={"count": 1, "expires_at": expires_at},
-        )
-        if not created:
-            await RateLimitBucket.filter(id=entry.id).update(count=F("count") + 1, expires_at=expires_at)
-            entry = await RateLimitBucket.get(id=entry.id)
+        count = await cls._increment_redis_rate_limit(bucket_key, ttl_seconds=time_window * 2)
+        if count is None:
+            count = await cls._increment_db_rate_limit(bucket_key, expires_at)
+            now_mono = time.monotonic()
+            if now_mono - cls._last_rate_limit_cleanup >= max(time_window, 60):
+                cls._last_rate_limit_cleanup = now_mono
+                try:
+                    await cls._clear_expired_data(current_time)
+                except Exception as exc:
+                    logger.warning(f"清理过期限流桶失败（忽略）: {exc}")
 
-        if entry.count > max_requests:
+        if count > effective_max:
             raise RateLimitError("请求过于频繁，请稍后再试")
 
-        if current_time % max(time_window, 30) == 0:
-            await cls._clear_expired_data(current_time)
+    @staticmethod
+    def _is_ip_in_set(candidate: str, allowed_entries: Set[str]) -> bool:
+        if candidate in allowed_entries:
+            return True
+        try:
+            addr = ipaddress.ip_address(candidate)
+        except ValueError:
+            return False
+        for entry in allowed_entries:
+            if "/" in entry:
+                try:
+                    if addr in ipaddress.ip_network(entry, strict=False):
+                        return True
+                except ValueError:
+                    continue
+        return False
+
+    @staticmethod
+    def _parse_valid_ip(raw_ip: str) -> str | None:
+        cleaned = (raw_ip or "").strip()
+        if not cleaned:
+            return None
+        try:
+            return str(ipaddress.ip_address(cleaned))
+        except ValueError:
+            return None
 
     @classmethod
     def check_ip_whitelist(cls, client_ip: str) -> bool:
         """Return whether the IP is allowed. An empty allowlist means allow all."""
         if not cls._ip_whitelist:
             return True
-        return client_ip in cls._ip_whitelist
+        return cls._is_ip_in_set(client_ip, cls._ip_whitelist)
 
     @classmethod
     def _get_client_ip(cls, request: Optional[Request]) -> str:
-        """Return the client IP address."""
+        """Return the client IP address using right-to-left trusted-proxy parsing."""
         if not request or not request.client:
             return "0.0.0.0"
 
         direct_ip = request.client.host
         if not cls._trust_proxy_headers:
             return direct_ip
-        if cls._trusted_proxy_ips and direct_ip not in cls._trusted_proxy_ips:
+        if cls._trusted_proxy_ips and not cls._is_ip_in_set(direct_ip, cls._trusted_proxy_ips):
             return direct_ip
 
         x_forwarded_for = request.headers.get("x-forwarded-for", "")
         if x_forwarded_for:
-            client_ip = x_forwarded_for.split(",")[0].strip()
-            if client_ip:
-                return client_ip
+            # Reverse proxies append real client IPs on the right; walk right-to-left skipping trusted proxies.
+            hops = [part.strip() for part in x_forwarded_for.split(",") if part.strip()]
+            for hop in reversed(hops):
+                parsed = cls._parse_valid_ip(hop)
+                if parsed is None:
+                    continue
+                if cls._trusted_proxy_ips and cls._is_ip_in_set(parsed, cls._trusted_proxy_ips):
+                    continue
+                return parsed
 
-        x_real_ip = request.headers.get("x-real-ip", "").strip()
+        x_real_ip = cls._parse_valid_ip(request.headers.get("x-real-ip", ""))
         if x_real_ip:
             return x_real_ip
 
@@ -192,8 +272,9 @@ class AuthControl:
 
         except (AuthenticationError, AuthorizationError, RateLimitError):
             raise
-        except Exception as e:
-            raise AuthenticationError(f"认证失败: {repr(e)}")
+        except Exception as exc:
+            logger.exception(f"认证过程发生未预期异常: {exc}")
+            raise AuthenticationError("认证失败，请重新登录")
 
 
 class PermissionControl:

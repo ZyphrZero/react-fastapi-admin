@@ -12,6 +12,7 @@ from tortoise.functions import Avg, Count
 
 from app.core.exceptions import InvalidParameterError, RecordNotFoundError
 from app.models.admin import AuditLog
+from app.utils.datetime_utils import app_now, app_today, normalize_app_datetime
 
 AUDIT_LOG_LIST_FIELDS = (
     "id",
@@ -49,7 +50,11 @@ SLOW_REQUEST_THRESHOLD_MS = 500
 
 
 def encode_audit_cursor(created_at: Any, log_id: int) -> str:
-    created_at_value = created_at if isinstance(created_at, str) else created_at.isoformat()
+    if isinstance(created_at, datetime):
+        normalized_dt = normalize_app_datetime(created_at)
+        created_at_value = normalized_dt.isoformat() if normalized_dt else ""
+    else:
+        created_at_value = str(created_at)
     payload = json.dumps({"created_at": created_at_value, "id": int(log_id)}, separators=(",", ":"))
     return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("utf-8")
 
@@ -58,7 +63,10 @@ def decode_audit_cursor(cursor: str) -> tuple[datetime, int]:
     try:
         payload = base64.urlsafe_b64decode(cursor.encode("utf-8")).decode("utf-8")
         parsed = json.loads(payload)
-        return datetime.fromisoformat(parsed["created_at"]), int(parsed["id"])
+        dt = normalize_app_datetime(datetime.fromisoformat(parsed["created_at"]))
+        if dt is None:
+            raise ValueError("missing created_at")
+        return dt, int(parsed["id"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise InvalidParameterError("无效的分页游标") from None
 
@@ -152,12 +160,14 @@ class AuditLogRepository:
         if min_response_time is not None and min_response_time > 0:
             q &= Q(response_time__gte=min_response_time)
 
-        if start_time and end_time:
-            q &= Q(created_at__range=[start_time, end_time])
-        elif start_time:
-            q &= Q(created_at__gte=start_time)
-        elif end_time:
-            q &= Q(created_at__lte=end_time)
+        start_dt = normalize_app_datetime(start_time)
+        end_dt = normalize_app_datetime(end_time)
+        if start_dt and end_dt:
+            q &= Q(created_at__range=[start_dt, end_dt])
+        elif start_dt:
+            q &= Q(created_at__gte=start_dt)
+        elif end_dt:
+            q &= Q(created_at__lte=end_dt)
 
         return q
 
@@ -311,34 +321,56 @@ class AuditLogRepository:
         if days is not None:
             if days < 1:
                 raise InvalidParameterError("清理天数必须大于或等于 1")
-            cutoff = datetime.now() - timedelta(days=days)
+            cutoff = app_now() - timedelta(days=days)
             q &= Q(created_at__lt=cutoff)
         return await self.model.filter(q).update(is_deleted=True)
 
     async def list_for_export(self, base_q: Q, *, limit: int = 50000) -> list[dict[str, Any]]:
         return (
-            await self.model.filter(base_q).order_by("-created_at", "-id").limit(limit).values(*AUDIT_LOG_EXPORT_FIELDS)
+            await self.model.filter(base_q)
+            .order_by("-created_at", "-id")
+            .limit(limit + 1)
+            .values(*AUDIT_LOG_EXPORT_FIELDS)
         )
 
     async def get_statistics(self, days: int = 7) -> dict[str, Any]:
         bounded_days = max(1, min(days, 30))
-        daily_counts = await self.model.get_logs_statistics(bounded_days)
-
-        today_start = datetime.combine(datetime.now().date(), time.min)
+        today = app_today()
+        today_start = datetime.combine(today, time.min)
         window_start = today_start - timedelta(days=bounded_days - 1)
         window_end = today_start + timedelta(days=1)
+
+        daily_counts = {
+            (today - timedelta(days=bounded_days - 1 - i)).strftime("%Y-%m-%d"): 0 for i in range(bounded_days)
+        }
 
         rows = await self.model.filter(
             created_at__gte=window_start,
             created_at__lt=window_end,
             is_deleted=False,
-        ).values("module", "operation_type", "status", "response_time")
+        ).values("created_at", "module", "operation_type", "status", "response_time")
 
-        module_counter = Counter((row.get("module") or "基础模块") for row in rows)
-        operation_counter = Counter((row.get("operation_type") or "其他") for row in rows)
-        abnormal_count = sum(1 for row in rows if (row.get("status") or 0) >= 400)
-        slow_count = sum(1 for row in rows if (row.get("response_time") or 0) >= SLOW_REQUEST_THRESHOLD_MS)
-        avg_rt = round(sum(int(row.get("response_time") or 0) for row in rows) / len(rows), 1) if rows else 0
+        module_counter: Counter[str] = Counter()
+        operation_counter: Counter[str] = Counter()
+        abnormal_count = 0
+        slow_count = 0
+        total_rt = 0
+        for row in rows:
+            ts = row.get("created_at")
+            if ts:
+                date_key = ts.strftime("%Y-%m-%d") if hasattr(ts, "strftime") else str(ts)[:10]
+                if date_key in daily_counts:
+                    daily_counts[date_key] += 1
+            module_counter[row.get("module") or "基础模块"] += 1
+            operation_counter[row.get("operation_type") or "其他"] += 1
+            if (row.get("status") or 0) >= 400:
+                abnormal_count += 1
+            rt = int(row.get("response_time") or 0)
+            if rt >= SLOW_REQUEST_THRESHOLD_MS:
+                slow_count += 1
+            total_rt += rt
+
+        avg_rt = round(total_rt / len(rows), 1) if rows else 0
 
         return {
             **daily_counts,

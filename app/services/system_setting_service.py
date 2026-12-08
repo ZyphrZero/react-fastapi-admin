@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime
+import time
+
 from fastapi import FastAPI
+from tortoise import Tortoise
 
 from app.core.dependency import AuthControl
+from app.core.exceptions import ValidationError
 from app.repositories import system_setting_repository
 from app.schemas.system_settings import (
     ApplicationSettingsDetail,
@@ -28,6 +34,16 @@ class SystemSettingService:
     SECURITY_SETTING_DESCRIPTION = "安全配置"
     STORAGE_SETTING_KEY = "storage_config"
     STORAGE_SETTING_DESCRIPTION = "存储配置"
+
+    def __init__(self) -> None:
+        self._last_sync_check_mono: float = 0.0
+        self._last_seen_updated_at: datetime | None = None
+        self._sync_lock: asyncio.Lock | None = None
+
+    def _get_sync_lock(self) -> asyncio.Lock:
+        if self._sync_lock is None:
+            self._sync_lock = asyncio.Lock()
+        return self._sync_lock
 
     def build_default_application_payload(self) -> dict:
         return {
@@ -85,12 +101,16 @@ class SystemSettingService:
     def build_local_url_prefix(local_upload_dir: str) -> str:
         return f"/static/{local_upload_dir.strip('/')}"
 
-    def build_storage_detail(self, payload: dict | None = None) -> StorageSettingsDetail:
+    def build_storage_detail(self, payload: dict | None = None, *, mask_secret: bool = True) -> StorageSettingsDetail:
         merged_payload = {**self.build_default_storage_payload(), **(payload or {})}
+        secret_configured = bool(str(merged_payload.get("oss_access_key_secret") or "").strip())
         normalized_payload = StorageSettingsUpdate(**merged_payload).model_dump()
+        if mask_secret:
+            normalized_payload["oss_access_key_secret"] = ""
         return StorageSettingsDetail(
             **normalized_payload,
             local_url_prefix=self.build_local_url_prefix(normalized_payload["local_upload_dir"]),
+            oss_access_key_secret_configured=secret_configured,
         )
 
     def build_application_detail(self, payload: dict | None = None) -> ApplicationSettingsDetail:
@@ -106,7 +126,7 @@ class SystemSettingService:
         normalized_payload = LoggingSettingsUpdate(**merged_payload).model_dump()
         return LoggingSettingsDetail(
             **normalized_payload,
-            access_log_requires_restart=True,
+            access_log_requires_restart=False,
         )
 
     def build_security_detail(self, payload: dict | None = None) -> SecuritySettingsDetail:
@@ -190,6 +210,41 @@ class SystemSettingService:
             self.apply_security_settings(normalized_security_payload)
 
         await self.refresh_runtime_state(app=app, reconfigure_logging=bool(application_payload or logging_payload))
+        if getattr(Tortoise, "_inited", False):
+            try:
+                self._last_seen_updated_at = await system_setting_repository.get_latest_updated_at()
+                self._last_sync_check_mono = time.monotonic()
+            except Exception:
+                pass
+
+    async def sync_runtime_settings_if_stale(
+        self,
+        *,
+        app: FastAPI | None = None,
+        min_interval_seconds: float = 5.0,
+    ) -> bool:
+        """Keep worker-local runtime settings synchronized across multi-worker processes."""
+        if not getattr(Tortoise, "_inited", False):
+            return False
+
+        now = time.monotonic()
+        if now - self._last_sync_check_mono < min_interval_seconds:
+            return False
+
+        async with self._get_sync_lock():
+            now = time.monotonic()
+            if now - self._last_sync_check_mono < min_interval_seconds:
+                return False
+            self._last_sync_check_mono = now
+            try:
+                latest_updated_at = await system_setting_repository.get_latest_updated_at()
+            except Exception:
+                return False
+            if latest_updated_at is None or latest_updated_at == self._last_seen_updated_at:
+                return False
+            await self.initialize_runtime_settings(app=app)
+            self._last_seen_updated_at = latest_updated_at
+            return True
 
     async def get_application_settings(self) -> dict:
         stored_payload = await system_setting_repository.get_value(self.APPLICATION_SETTING_KEY, default=None)
@@ -212,13 +267,19 @@ class SystemSettingService:
 
     async def update_logging_settings(self, payload: LoggingSettingsUpdate, *, app: FastAPI | None = None) -> dict:
         normalized_payload = payload.model_dump()
+        previous_logging = self.build_default_logging_payload()
+        self.apply_logging_settings(normalized_payload)
+        try:
+            await self.refresh_runtime_state(app=app, reconfigure_logging=True)
+        except Exception as exc:
+            self.apply_logging_settings(previous_logging)
+            raise ValidationError(f"日志配置无效或目录不可写: {exc}") from exc
+
         await system_setting_repository.set_value(
             key=self.LOGGING_SETTING_KEY,
             value=normalized_payload,
             description=self.LOGGING_SETTING_DESCRIPTION,
         )
-        self.apply_logging_settings(normalized_payload)
-        await self.refresh_runtime_state(app=app, reconfigure_logging=True)
         return await self.get_logging_settings()
 
     async def get_security_settings(self) -> dict:
@@ -238,14 +299,26 @@ class SystemSettingService:
 
     async def get_storage_settings(self) -> dict:
         stored_payload = await system_setting_repository.get_value(self.STORAGE_SETTING_KEY, default=None)
-        return self.build_storage_detail(stored_payload).model_dump()
+        return self.build_storage_detail(stored_payload, mask_secret=True).model_dump()
 
     async def get_runtime_storage_settings(self) -> dict:
         stored_payload = await system_setting_repository.get_value(self.STORAGE_SETTING_KEY, default=None)
-        return self.build_storage_detail(stored_payload).model_dump()
+        return self.build_storage_detail(stored_payload, mask_secret=False).model_dump()
 
     async def update_storage_settings(self, payload: StorageSettingsUpdate) -> dict:
         normalized_payload = payload.model_dump()
+        existing_payload = await system_setting_repository.get_value(self.STORAGE_SETTING_KEY, default=None) or {}
+        if not normalized_payload.get("oss_access_key_secret"):
+            preserved_secret = str(existing_payload.get("oss_access_key_secret") or "").strip()
+            if preserved_secret:
+                normalized_payload["oss_access_key_secret"] = preserved_secret
+
+        if (
+            normalized_payload.get("provider") == StorageProvider.OSS.value
+            and not normalized_payload.get("oss_access_key_secret")
+        ):
+            raise ValidationError("启用对象存储时必须填写: AccessKey Secret")
+
         await system_setting_repository.set_value(
             key=self.STORAGE_SETTING_KEY,
             value=normalized_payload,

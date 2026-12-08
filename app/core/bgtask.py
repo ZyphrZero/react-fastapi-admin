@@ -9,9 +9,15 @@ class BgTasks:
 
     @classmethod
     async def init_bg_tasks_obj(cls):
-        """Create the background task container and store it in context."""
+        """Create the background task container, store it in context, and return its reset token."""
         bg_tasks = BackgroundTasks()
-        CTX_BG_TASKS.set(bg_tasks)
+        return CTX_BG_TASKS.set(bg_tasks)
+
+    @classmethod
+    def reset_bg_tasks_obj(cls, token) -> None:
+        """Reset the background task container contextvar."""
+        if token is not None:
+            CTX_BG_TASKS.reset(token)
 
     @classmethod
     async def get_bg_tasks_obj(cls):
@@ -20,8 +26,11 @@ class BgTasks:
 
     @classmethod
     async def add_task(cls, func, *args, **kwargs):
-        """Register a background task."""
+        """Register a background task; falls back to direct execution if called outside HTTP middleware."""
         bg_tasks = await cls.get_bg_tasks_obj()
+        if bg_tasks is None:
+            bg_tasks = BackgroundTasks()
+            CTX_BG_TASKS.set(bg_tasks)
         bg_tasks.add_task(func, *args, **kwargs)
 
     @classmethod

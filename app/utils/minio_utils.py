@@ -147,6 +147,7 @@ class MinioClient:
         self.bucket_name = bucket_name or _default_settings.MINIO_BUCKET_NAME
         self.secure = secure if secure is not None else _default_settings.MINIO_SECURE
         self._bucket_ready: set[str] = set()
+        self._bucket_lock = __import__("threading").Lock()
 
         self._client = Minio(
             endpoint=self.endpoint,
@@ -165,15 +166,17 @@ class MinioClient:
 
     def ensure_bucket(self, bucket_name: Optional[str] = None) -> bool:
         bucket = bucket_name or self.bucket_name
-        if bucket in self._bucket_ready:
-            return True
+        with self._bucket_lock:
+            if bucket in self._bucket_ready:
+                return True
         try:
             if not self._client.bucket_exists(bucket):
                 self._client.make_bucket(bucket)
                 logger.info(f"MinIO 桶已创建: {bucket}")
             else:
                 logger.debug(f"MinIO 桶已存在: {bucket}")
-            self._bucket_ready.add(bucket)
+            with self._bucket_lock:
+                self._bucket_ready.add(bucket)
             return True
         except Exception as exc:
             if _is_s3_error(exc):
@@ -394,6 +397,19 @@ class AsyncMinioStorage:
             if not ok:
                 raise StorageUnavailableError(f"桶不可用: {name}")
 
+    async def _ensure_bucket_if_needed(self, sync_client, bucket_name: str) -> None:
+        bucket_ready = getattr(sync_client, "_bucket_ready", None)
+        if not isinstance(bucket_ready, set) or bucket_name in bucket_ready:
+            return
+        try:
+            ok = await asyncio.to_thread(sync_client.ensure_bucket, bucket_name)
+        except Exception as exc:
+            if _is_network_error(exc):
+                raise StorageUnavailableError(f"桶不可用: {bucket_name}（{type(exc).__name__}）") from exc
+            raise
+        if not ok:
+            raise StorageUnavailableError(f"桶不可用: {bucket_name}")
+
     async def put_object(
         self,
         bucket: StorageBucket,
@@ -407,6 +423,7 @@ class AsyncMinioStorage:
         validate_object_key(object_key)
         name = self._bucket(bucket)
         sync_client = self._client_wrapper()
+        await self._ensure_bucket_if_needed(sync_client, name)
 
         if immutable:
             await self._assert_not_exists(name, object_key)
@@ -449,6 +466,7 @@ class AsyncMinioStorage:
         validate_object_key(object_key)
         name = self._bucket(bucket)
         sync_client = self._client_wrapper()
+        await self._ensure_bucket_if_needed(sync_client, name)
 
         if immutable:
             await self._assert_not_exists(name, object_key)
@@ -540,18 +558,26 @@ class AsyncMinioStorage:
         except Exception as exc:
             self._raise_storage_error(exc, name, object_key)
 
-    async def list_objects(self, bucket: StorageBucket, prefix: str):
+    async def list_objects_with_meta(self, bucket: StorageBucket, prefix: str):
+        """Yield (object_name, last_modified) directly from S3 ListObjects to avoid N+1 stat_object RPCs."""
         name = self._bucket(bucket)
         sync_client = self._client_wrapper()
 
         def _collect():
-            return [obj.object_name for obj in sync_client._client.list_objects(name, prefix=prefix, recursive=True)]
+            return [
+                (obj.object_name, getattr(obj, "last_modified", None))
+                for obj in sync_client._client.list_objects(name, prefix=prefix, recursive=True)
+            ]
 
         try:
-            object_names = await asyncio.to_thread(_collect)
+            entries = await asyncio.to_thread(_collect)
         except Exception as exc:
             self._raise_storage_error(exc, name, prefix)
-        for object_name in object_names:
+        for entry in entries:
+            yield entry
+
+    async def list_objects(self, bucket: StorageBucket, prefix: str):
+        async for object_name, _ in self.list_objects_with_meta(bucket, prefix):
             yield object_name
 
     async def sha256_of(self, bucket: StorageBucket, object_key: str) -> str:

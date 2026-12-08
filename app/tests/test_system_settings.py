@@ -56,7 +56,7 @@ class SystemSettingServiceTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["log_rotation"], settings.LOG_ROTATION)
         self.assertEqual(data["log_max_file_size"], settings.LOG_MAX_FILE_SIZE)
         self.assertEqual(data["log_enable_access_log"], settings.LOG_ENABLE_ACCESS_LOG)
-        self.assertTrue(data["access_log_requires_restart"])
+        self.assertFalse(data["access_log_requires_restart"])
 
     async def test_get_storage_settings_defaults_to_local_mode(self) -> None:
         with patch(
@@ -269,7 +269,7 @@ class SystemSettingServiceTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(settings.LOG_ENABLE_ACCESS_LOG)
             setup_logger_mock.assert_called_once_with(force=True)
             auth_initialize_mock.assert_awaited_once()
-            self.assertTrue(data["access_log_requires_restart"])
+            self.assertFalse(data["access_log_requires_restart"])
         finally:
             for key, value in original_values.items():
                 setattr(settings, key, value)

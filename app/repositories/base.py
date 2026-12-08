@@ -70,7 +70,15 @@ class BaseRepository(Generic[ModelType, CreateSchemaType, UpdateSchemaType]):
 
     async def update(self, record_id: int, obj_in: UpdateSchemaType | dict[str, Any]) -> ModelType:
         obj = await self.get_or_raise(record_id)
-        payload = obj_in if isinstance(obj_in, dict) else obj_in.model_dump(exclude_unset=True, exclude={"id"})
+        raw_payload = obj_in if isinstance(obj_in, dict) else obj_in.model_dump(exclude_unset=True, exclude={"id"})
+        payload: dict[str, Any] = {}
+        for key, value in raw_payload.items():
+            field = obj._meta.fields_map.get(key)
+            if field is not None and value is None and not field.null:
+                continue
+            payload[key] = value
+        if not payload:
+            return obj
         obj.update_from_dict(payload)
         await obj.save()
         return obj

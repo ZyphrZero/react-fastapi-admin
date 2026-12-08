@@ -9,8 +9,20 @@ from datetime import datetime
 from typing import Dict, Any, Type
 from tortoise import fields, models
 from tortoise.contrib.pydantic import pydantic_model_creator
+from tortoise.timezone import get_use_tz
 from pydantic import BaseModel as PydanticBaseModel
 from app.settings.config import settings
+from app.utils.datetime_utils import APP_TIMEZONE, normalize_app_datetime
+
+
+class AppDatetimeField(fields.DatetimeField):
+    """DatetimeField that normalizes aware datetimes to naive Asia/Shanghai when use_tz=False."""
+
+    def to_db_value(self, value: Any, instance: Any) -> Any:
+        db_value = super().to_db_value(value, instance)
+        if isinstance(db_value, datetime) and not get_use_tz():
+            return normalize_app_datetime(db_value)
+        return db_value
 
 
 class BaseModel(models.Model):
@@ -76,16 +88,20 @@ class BaseModel(models.Model):
 
     async def __fetch_m2m_field(self, field: str) -> tuple[str, list[Dict[str, Any]]]:
         """
-        Fetch a many-to-many field asynchronously without applying extra filtering.
-
-        Args:
-            field: M2M field name.
-
-        Returns:
-            tuple: (field name, formatted value list)
+        Fetch a many-to-many field, reusing prefetched `related_objects` when available to avoid N+1 queries.
         """
-        # Fetch dictionary data for all related objects directly.
-        values = await getattr(self, field).all().values()
+        relation = getattr(self, field)
+        if getattr(relation, "_fetched", False):
+            related_objects = list(getattr(relation, "related_objects", ()))
+            formatted_values = []
+            for related in related_objects:
+                formatted_value = {}
+                for col in related._meta.db_fields:
+                    formatted_value[col] = self._format_field_value(getattr(related, col, None))
+                formatted_values.append(formatted_value)
+            return field, formatted_values
+
+        values = await relation.all().values()
         formatted_values = []
 
         for value in values:
@@ -166,8 +182,8 @@ class BaseModel(models.Model):
 class TimestampMixin:
     """Mixin that adds timestamp fields to an existing model."""
 
-    created_at = fields.DatetimeField(auto_now_add=True, description="创建时间")
-    updated_at = fields.DatetimeField(auto_now=True, description="更新时间")
+    created_at = AppDatetimeField(auto_now_add=True, description="创建时间")
+    updated_at = AppDatetimeField(auto_now=True, description="更新时间")
 
 
 class UUIDModel:
@@ -180,10 +196,9 @@ class SoftDeleteMixin:
     """Mixin that adds soft-delete support."""
 
     is_deleted = fields.BooleanField(default=False, db_index=True, description="是否已删除")
-    deleted_at = fields.DatetimeField(null=True, description="删除时间")
+    deleted_at = AppDatetimeField(null=True, description="删除时间")
 
     def soft_delete(self):
         """Mark the record as soft-deleted."""
         self.is_deleted = True
-        # Use timezone-aware local datetime to avoid machine timezone drift.
-        self.deleted_at = datetime.now().astimezone()
+        self.deleted_at = datetime.now(APP_TIMEZONE)

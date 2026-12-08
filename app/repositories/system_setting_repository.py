@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel
+from tortoise.exceptions import IntegrityError
 
 from app.models.system_setting import SystemSetting
 from app.repositories.base import BaseRepository
@@ -19,11 +22,19 @@ class SystemSettingRepository(BaseRepository[SystemSetting, BaseModel, BaseModel
             return default
         return setting.value
 
+    async def get_latest_updated_at(self) -> datetime | None:
+        row = await self.model.all().order_by("-updated_at").limit(1).values_list("updated_at", flat=True)
+        return row[0] if row else None
+
     async def set_value(self, *, key: str, value: dict, description: str | None = None) -> SystemSetting:
         setting = await self.get_by_key(key)
         if setting is None:
-            setting = await self.model.create(key=key, value=value, description=description)
-            return setting
+            try:
+                return await self.model.create(key=key, value=value, description=description)
+            except IntegrityError:
+                setting = await self.get_by_key(key)
+                if setting is None:
+                    raise
 
         setting.value = value
         if description is not None:

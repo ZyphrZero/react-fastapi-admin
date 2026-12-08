@@ -18,23 +18,50 @@ from app.services import health_service, system_setting_service
 from app.settings import settings
 from app.utils.log_control import init_logging, logger
 from app.utils.minio_utils import StorageUnavailableError, get_storage
+from app.utils.redis_utils import close_common_redis_client
 
 
 mimetypes.add_type("image/webp", ".webp")
 
 
-class SPAStaticFiles(StaticFiles):
-    """StaticFiles variant that falls back to index.html for SPA routes."""
+class SafeStaticFiles(StaticFiles):
+    """StaticFiles variant that enforces nosniff and sandbox CSP on user-uploaded static files."""
 
     async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'none'; script-src 'none'; sandbox",
+        )
+        return response
+
+
+class SPAStaticFiles(StaticFiles):
+    """StaticFiles variant that falls back to index.html for SPA routes while returning 404 for unknown API/static paths."""
+
+    async def get_response(self, path: str, scope):
+        normalized = path.replace("\\", "/").lstrip("/")
+        if normalized == "api" or normalized.startswith("api/") or normalized == "static" or normalized.startswith("static/"):
+            raise StarletteHTTPException(status_code=404, detail="Not Found")
+
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
+            if normalized.startswith("assets/"):
+                response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+            elif normalized in {"", ".", "index.html"}:
+                response.headers.setdefault("Cache-Control", "no-cache")
+            return response
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
+            if scope.get("method") not in {"GET", "HEAD"}:
+                raise
             if "." in Path(path).name:
                 raise
-            return await super().get_response("index.html", scope)
+            index_response = await super().get_response("index.html", scope)
+            index_response.headers.setdefault("Cache-Control", "no-cache")
+            return index_response
 
 
 def get_frontend_dist_path() -> Path:
@@ -82,6 +109,18 @@ async def lifespan(app: FastAPI):
         logger.info("Application startup completed")
     except Exception as exc:
         logger.error(f"Application startup failed: {exc}")
+        if settings.TASKIQ_AUTOSTART:
+            await asyncio.to_thread(_stop_embedded_taskiq)
+        db_runtime = getattr(app.state, "db_runtime", None)
+        if db_runtime is not None:
+            try:
+                await asyncio.shield(db_runtime.close())
+            except Exception:
+                pass
+        try:
+            await close_common_redis_client()
+        except Exception:
+            pass
         raise
 
     try:
@@ -91,7 +130,11 @@ async def lifespan(app: FastAPI):
     finally:
         logger.info("Shutting down application...")
         if settings.TASKIQ_AUTOSTART:
-            _stop_embedded_taskiq()
+            await asyncio.to_thread(_stop_embedded_taskiq)
+        try:
+            await asyncio.shield(close_common_redis_client())
+        except Exception:
+            pass
         db_runtime = getattr(app.state, "db_runtime", None)
         if db_runtime is not None:
             try:
@@ -103,12 +146,15 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     frontend_dist_path = get_frontend_dist_path()
     frontend_index_path = frontend_dist_path / "index.html"
+    docs_enabled = not settings.is_production
 
     app = FastAPI(
         title=settings.APP_TITLE,
         description=settings.APP_DESCRIPTION,
         version=settings.VERSION,
-        openapi_url="/openapi.json",
+        openapi_url="/openapi.json" if docs_enabled else None,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
         swagger_ui_parameters={"persistAuthorization": True},
         middleware=make_middlewares(),
         lifespan=lifespan,
@@ -117,7 +163,7 @@ def create_app() -> FastAPI:
     register_exceptions(app)
     register_routers(app, prefix="/api")
 
-    app.mount("/static", StaticFiles(directory=settings.storage_root_path, check_dir=False), name="static")
+    app.mount("/static", SafeStaticFiles(directory=settings.storage_root_path, check_dir=False), name="static")
 
     @app.get("/health", summary="健康检查")
     async def health():

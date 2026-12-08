@@ -63,6 +63,7 @@ def decode_token(token: str, *, expected_type: str) -> dict:
         "verify_exp": True,
         "verify_aud": True,
         "verify_iss": True,
+        "require": ["exp", "iat", "sub", "jti", "aud", "iss"],
     }
     payload = jwt.decode(
         token,

@@ -15,8 +15,34 @@ def _make_short_uid(seen: set[str]) -> str:
 
 
 async def upgrade(db: BaseDBAsyncClient) -> str:
-    rows = await db.execute_query_dict('SELECT "id" FROM "sys_user"')
+    dialect = getattr(getattr(db, "capabilities", None), "dialect", "sqlite")
+    quote = "`" if dialect == "mysql" else '"'
+    rows = await db.execute_query_dict(f"SELECT {quote}id{quote} FROM {quote}sys_user{quote}")
     seen: set[str] = set()
+    if dialect == "mysql":
+        statements = [
+            "ALTER TABLE `sys_user` ADD `uuid` VARCHAR(36);",
+            *(
+                f"UPDATE `sys_user` SET `uuid` = '{_make_short_uid(seen)}' WHERE `id` = {int(row['id'])};"
+                for row in rows
+            ),
+            "ALTER TABLE `sys_user` MODIFY COLUMN `uuid` VARCHAR(36) NOT NULL;",
+            "ALTER TABLE `sys_user` ADD UNIQUE INDEX `uid_sys_user_uuid_69d0ec` (`uuid`);",
+        ]
+        return "\n        ".join(statements)
+
+    if dialect == "postgres":
+        statements = [
+            'ALTER TABLE "sys_user" ADD "uuid" VARCHAR(36);',
+            *(
+                f'UPDATE "sys_user" SET "uuid" = \'{_make_short_uid(seen)}\' WHERE "id" = {int(row["id"])};'
+                for row in rows
+            ),
+            'ALTER TABLE "sys_user" ALTER COLUMN "uuid" SET NOT NULL;',
+            'CREATE UNIQUE INDEX IF NOT EXISTS "uid_sys_user_uuid_69d0ec" ON "sys_user" ("uuid");',
+        ]
+        return "\n        ".join(statements)
+
     statements = [
         'ALTER TABLE "sys_user" ADD "uuid" VARCHAR(36) /* 用户对外UUID标识 */;',
         *(f'UPDATE "sys_user" SET "uuid" = \'{_make_short_uid(seen)}\' WHERE "id" = {int(row["id"])};' for row in rows),
@@ -26,6 +52,12 @@ async def upgrade(db: BaseDBAsyncClient) -> str:
 
 
 async def downgrade(db: BaseDBAsyncClient) -> str:
+    dialect = getattr(getattr(db, "capabilities", None), "dialect", "sqlite")
+    if dialect == "mysql":
+        return """
+        ALTER TABLE `sys_user` DROP INDEX `uid_sys_user_uuid_69d0ec`;
+        ALTER TABLE `sys_user` DROP COLUMN `uuid`;"""
+
     return """
         DROP INDEX IF EXISTS "uid_sys_user_uuid_69d0ec";
         ALTER TABLE "sys_user" DROP COLUMN "uuid";"""

@@ -178,7 +178,7 @@ class UserRoleAndProfileUpgradesTestCase(unittest.TestCase):
                     "total_roles": 3,
                     "builtin_count": 2,
                     "custom_count": 1,
-                    "assigned_users_total": 2,
+                    "assigned_users_total": 1,
                 },
             )
             by_id_map = {item["id"]: item for item in all_res["data"]}
@@ -193,7 +193,7 @@ class UserRoleAndProfileUpgradesTestCase(unittest.TestCase):
                 role_name=f"#{custom_role.id}",
             )
             self.assertEqual([item["id"] for item in id_search["data"]], [custom_role.id])
-            self.assertEqual(id_search["summary"]["assigned_users_total"], 2)
+            self.assertEqual(id_search["summary"]["assigned_users_total"], 1)
 
             # Search role by description keyword.
             desc_search = await role_admin_service.list_roles(

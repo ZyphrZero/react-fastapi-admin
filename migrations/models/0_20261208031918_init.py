@@ -4,6 +4,239 @@ RUN_IN_TRANSACTION = True
 
 
 async def upgrade(db: BaseDBAsyncClient) -> str:
+    dialect = getattr(getattr(db, "capabilities", None), "dialect", "sqlite")
+    if dialect == "postgres":
+        return """
+        CREATE TABLE IF NOT EXISTS "sys_api" (
+    "id" SERIAL NOT NULL PRIMARY KEY,
+    "created_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "path" VARCHAR(100) NOT NULL,
+    "method" VARCHAR(6) NOT NULL,
+    "summary" VARCHAR(500) NOT NULL,
+    "tags" VARCHAR(100) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "idx_sys_api_path_995e70" ON "sys_api" ("path");
+CREATE INDEX IF NOT EXISTS "idx_sys_api_method_4e2013" ON "sys_api" ("method");
+CREATE INDEX IF NOT EXISTS "idx_sys_api_summary_300306" ON "sys_api" ("summary");
+CREATE INDEX IF NOT EXISTS "idx_sys_api_tags_d39762" ON "sys_api" ("tags");
+CREATE TABLE IF NOT EXISTS "sys_audit_log" (
+    "id" SERIAL NOT NULL PRIMARY KEY,
+    "created_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "user_id" INT NOT NULL,
+    "username" VARCHAR(64) NOT NULL DEFAULT '',
+    "module" VARCHAR(64) NOT NULL DEFAULT '',
+    "summary" VARCHAR(128) NOT NULL DEFAULT '',
+    "method" VARCHAR(10) NOT NULL DEFAULT '',
+    "path" VARCHAR(255) NOT NULL DEFAULT '',
+    "status" INT NOT NULL DEFAULT -1,
+    "response_time" INT NOT NULL DEFAULT 0,
+    "request_args" JSONB,
+    "response_body" JSONB,
+    "ip_address" VARCHAR(64) NOT NULL DEFAULT '',
+    "user_agent" VARCHAR(512) NOT NULL DEFAULT '',
+    "operation_type" VARCHAR(32) NOT NULL DEFAULT '',
+    "log_level" VARCHAR(16) NOT NULL DEFAULT 'info',
+    "is_deleted" BOOL NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_user_id_3961c9" ON "sys_audit_log" ("user_id");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_usernam_a75af4" ON "sys_audit_log" ("username");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_module_d1630c" ON "sys_audit_log" ("module");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_summary_9dc70b" ON "sys_audit_log" ("summary");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_method_f1d610" ON "sys_audit_log" ("method");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_path_19963a" ON "sys_audit_log" ("path");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_status_eaf40d" ON "sys_audit_log" ("status");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_respons_3cc155" ON "sys_audit_log" ("response_time");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_ip_addr_250f7b" ON "sys_audit_log" ("ip_address");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_operati_5028be" ON "sys_audit_log" ("operation_type");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_log_lev_60dc5a" ON "sys_audit_log" ("log_level");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_is_dele_bd4e9a" ON "sys_audit_log" ("is_deleted");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_created_60ca44" ON "sys_audit_log" ("created_at", "username");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_created_efca1c" ON "sys_audit_log" ("created_at", "module");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_created_c6f2ff" ON "sys_audit_log" ("created_at", "status");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_created_ca929f" ON "sys_audit_log" ("created_at", "operation_type");
+CREATE INDEX IF NOT EXISTS "idx_sys_audit_l_created_120b5b" ON "sys_audit_log" ("created_at", "log_level");
+CREATE TABLE IF NOT EXISTS "sys_rate_limit_bucket" (
+    "id" SERIAL NOT NULL PRIMARY KEY,
+    "created_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "bucket_key" VARCHAR(255) NOT NULL UNIQUE,
+    "count" INT NOT NULL DEFAULT 0,
+    "expires_at" BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "idx_sys_rate_li_bucket__2cc579" ON "sys_rate_limit_bucket" ("bucket_key");
+CREATE INDEX IF NOT EXISTS "idx_sys_rate_li_expires_65de95" ON "sys_rate_limit_bucket" ("expires_at");
+CREATE TABLE IF NOT EXISTS "sys_role" (
+    "id" SERIAL NOT NULL PRIMARY KEY,
+    "created_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "name" VARCHAR(20) NOT NULL UNIQUE,
+    "desc" VARCHAR(500),
+    "menu_paths" JSONB NOT NULL,
+    "api_ids" JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "idx_sys_role_name_616e55" ON "sys_role" ("name");
+CREATE TABLE IF NOT EXISTS "sys_system_setting" (
+    "id" SERIAL NOT NULL PRIMARY KEY,
+    "created_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "key" VARCHAR(100) NOT NULL UNIQUE,
+    "value" JSONB NOT NULL,
+    "description" VARCHAR(255)
+);
+CREATE INDEX IF NOT EXISTS "idx_sys_system__key_020268" ON "sys_system_setting" ("key");
+CREATE TABLE IF NOT EXISTS "sys_user" (
+    "id" SERIAL NOT NULL PRIMARY KEY,
+    "created_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updated_at" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "username" VARCHAR(20) NOT NULL UNIQUE,
+    "nickname" VARCHAR(30),
+    "avatar" VARCHAR(500),
+    "email" VARCHAR(255) UNIQUE,
+    "phone" VARCHAR(20),
+    "password" VARCHAR(128),
+    "is_active" BOOL NOT NULL DEFAULT TRUE,
+    "is_superuser" BOOL NOT NULL DEFAULT FALSE,
+    "last_login" TIMESTAMP,
+    "session_version" INT NOT NULL DEFAULT 0,
+    "refresh_token_jti" VARCHAR(32)
+);
+CREATE INDEX IF NOT EXISTS "idx_sys_user_usernam_29caba" ON "sys_user" ("username");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_nicknam_f5cda9" ON "sys_user" ("nickname");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_email_451315" ON "sys_user" ("email");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_phone_7ed3ec" ON "sys_user" ("phone");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_is_acti_1ce30a" ON "sys_user" ("is_active");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_is_supe_05cdbf" ON "sys_user" ("is_superuser");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_last_lo_8b355d" ON "sys_user" ("last_login");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_session_06d54b" ON "sys_user" ("session_version");
+CREATE INDEX IF NOT EXISTS "idx_sys_user_refresh_c89662" ON "sys_user" ("refresh_token_jti");
+CREATE TABLE IF NOT EXISTS "aerich" (
+    "id" SERIAL NOT NULL PRIMARY KEY,
+    "version" VARCHAR(255) NOT NULL,
+    "app" VARCHAR(100) NOT NULL,
+    "content" JSONB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS "sys_user_role" (
+    "sys_user_id" INT NOT NULL REFERENCES "sys_user" ("id") ON DELETE CASCADE,
+    "role_id" INT NOT NULL REFERENCES "sys_role" ("id") ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS "uidx_sys_user_ro_sys_use_ed7daf" ON "sys_user_role" ("sys_user_id", "role_id");"""
+
+    if dialect == "mysql":
+        return """
+        CREATE TABLE IF NOT EXISTS `sys_api` (
+    `id` INT NOT NULL PRIMARY KEY AUTO_INCREMENT,
+    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    `path` VARCHAR(100) NOT NULL,
+    `method` VARCHAR(6) NOT NULL,
+    `summary` VARCHAR(500) NOT NULL,
+    `tags` VARCHAR(100) NOT NULL,
+    KEY `idx_sys_api_path_995e70` (`path`),
+    KEY `idx_sys_api_method_4e2013` (`method`),
+    KEY `idx_sys_api_tags_d39762` (`tags`)
+) CHARACTER SET utf8mb4;
+CREATE TABLE IF NOT EXISTS `sys_audit_log` (
+    `id` INT NOT NULL PRIMARY KEY AUTO_INCREMENT,
+    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    `user_id` INT NOT NULL,
+    `username` VARCHAR(64) NOT NULL DEFAULT '',
+    `module` VARCHAR(64) NOT NULL DEFAULT '',
+    `summary` VARCHAR(128) NOT NULL DEFAULT '',
+    `method` VARCHAR(10) NOT NULL DEFAULT '',
+    `path` VARCHAR(255) NOT NULL DEFAULT '',
+    `status` INT NOT NULL DEFAULT -1,
+    `response_time` INT NOT NULL DEFAULT 0,
+    `request_args` JSON,
+    `response_body` JSON,
+    `ip_address` VARCHAR(64) NOT NULL DEFAULT '',
+    `user_agent` VARCHAR(512) NOT NULL DEFAULT '',
+    `operation_type` VARCHAR(32) NOT NULL DEFAULT '',
+    `log_level` VARCHAR(16) NOT NULL DEFAULT 'info',
+    `is_deleted` BOOL NOT NULL DEFAULT 0,
+    KEY `idx_sys_audit_l_user_id_3961c9` (`user_id`),
+    KEY `idx_sys_audit_l_usernam_a75af4` (`username`),
+    KEY `idx_sys_audit_l_module_d1630c` (`module`),
+    KEY `idx_sys_audit_l_summary_9dc70b` (`summary`),
+    KEY `idx_sys_audit_l_method_f1d610` (`method`),
+    KEY `idx_sys_audit_l_path_19963a` (`path`),
+    KEY `idx_sys_audit_l_status_eaf40d` (`status`),
+    KEY `idx_sys_audit_l_respons_3cc155` (`response_time`),
+    KEY `idx_sys_audit_l_ip_addr_250f7b` (`ip_address`),
+    KEY `idx_sys_audit_l_operati_5028be` (`operation_type`),
+    KEY `idx_sys_audit_l_log_lev_60dc5a` (`log_level`),
+    KEY `idx_sys_audit_l_is_dele_bd4e9a` (`is_deleted`),
+    KEY `idx_sys_audit_l_created_60ca44` (`created_at`, `username`),
+    KEY `idx_sys_audit_l_created_efca1c` (`created_at`, `module`),
+    KEY `idx_sys_audit_l_created_c6f2ff` (`created_at`, `status`),
+    KEY `idx_sys_audit_l_created_ca929f` (`created_at`, `operation_type`),
+    KEY `idx_sys_audit_l_created_120b5b` (`created_at`, `log_level`)
+) CHARACTER SET utf8mb4;
+CREATE TABLE IF NOT EXISTS `sys_rate_limit_bucket` (
+    `id` INT NOT NULL PRIMARY KEY AUTO_INCREMENT,
+    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    `bucket_key` VARCHAR(255) NOT NULL UNIQUE,
+    `count` INT NOT NULL DEFAULT 0,
+    `expires_at` BIGINT NOT NULL,
+    KEY `idx_sys_rate_li_expires_65de95` (`expires_at`)
+) CHARACTER SET utf8mb4;
+CREATE TABLE IF NOT EXISTS `sys_role` (
+    `id` INT NOT NULL PRIMARY KEY AUTO_INCREMENT,
+    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    `name` VARCHAR(20) NOT NULL UNIQUE,
+    `desc` VARCHAR(500),
+    `menu_paths` JSON NOT NULL,
+    `api_ids` JSON NOT NULL
+) CHARACTER SET utf8mb4;
+CREATE TABLE IF NOT EXISTS `sys_system_setting` (
+    `id` INT NOT NULL PRIMARY KEY AUTO_INCREMENT,
+    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    `key` VARCHAR(100) NOT NULL UNIQUE,
+    `value` JSON NOT NULL,
+    `description` VARCHAR(255)
+) CHARACTER SET utf8mb4;
+CREATE TABLE IF NOT EXISTS `sys_user` (
+    `id` INT NOT NULL PRIMARY KEY AUTO_INCREMENT,
+    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    `username` VARCHAR(20) NOT NULL UNIQUE,
+    `nickname` VARCHAR(30),
+    `avatar` VARCHAR(500),
+    `email` VARCHAR(255) UNIQUE,
+    `phone` VARCHAR(20),
+    `password` VARCHAR(128),
+    `is_active` BOOL NOT NULL DEFAULT 1,
+    `is_superuser` BOOL NOT NULL DEFAULT 0,
+    `last_login` DATETIME(6),
+    `session_version` INT NOT NULL DEFAULT 0,
+    `refresh_token_jti` VARCHAR(32),
+    KEY `idx_sys_user_nicknam_f5cda9` (`nickname`),
+    KEY `idx_sys_user_phone_7ed3ec` (`phone`),
+    KEY `idx_sys_user_is_acti_1ce30a` (`is_active`),
+    KEY `idx_sys_user_is_supe_05cdbf` (`is_superuser`),
+    KEY `idx_sys_user_last_lo_8b355d` (`last_login`),
+    KEY `idx_sys_user_session_06d54b` (`session_version`),
+    KEY `idx_sys_user_refresh_c89662` (`refresh_token_jti`)
+) CHARACTER SET utf8mb4;
+CREATE TABLE IF NOT EXISTS `aerich` (
+    `id` INT NOT NULL PRIMARY KEY AUTO_INCREMENT,
+    `version` VARCHAR(255) NOT NULL,
+    `app` VARCHAR(100) NOT NULL,
+    `content` JSON NOT NULL
+) CHARACTER SET utf8mb4;
+CREATE TABLE IF NOT EXISTS `sys_user_role` (
+    `sys_user_id` INT NOT NULL,
+    `role_id` INT NOT NULL,
+    UNIQUE KEY `uidx_sys_user_ro_sys_use_ed7daf` (`sys_user_id`, `role_id`),
+    CONSTRAINT `fk_sys_user_role_user` FOREIGN KEY (`sys_user_id`) REFERENCES `sys_user` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_sys_user_role_role` FOREIGN KEY (`role_id`) REFERENCES `sys_role` (`id`) ON DELETE CASCADE
+) CHARACTER SET utf8mb4;"""
+
     return """
         CREATE TABLE IF NOT EXISTS "sys_api" (
     "id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL /* ID */,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import json
+import os
 import re
 import time
 import uuid
@@ -14,9 +15,13 @@ from app.core.exceptions import AuthorizationError, InvalidParameterError, Recor
 from app.models.admin import User
 from app.repositories.audit_log_repository import audit_log_repository
 from app.schemas.audit_logs import AuditLogExportRequest
+from app.settings import settings
+from app.utils.datetime_utils import app_now, normalize_app_datetime
 from app.utils.log_control import logger
 
-AUDIT_EXPORT_DIR = Path("./exports/auditlogs")
+AUDIT_EXPORT_DIR = settings.BASE_DIR / "exports" / "auditlogs"
+AUDIT_EXPORT_MAX_ROWS = 50000
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 AUDIT_EXPORT_RETENTION_SECONDS = 24 * 60 * 60
 SAFE_EXPORT_FILENAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]+\.csv$")
 
@@ -212,22 +217,35 @@ def _prune_expired_exports(export_dir: Path, retention_seconds: int = AUDIT_EXPO
             continue
 
 
+def _sanitize_csv_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula injection payloads in exported CSV cells."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
+
+
 def _write_export_csv_sync(export_path: Path, rows: list[dict[str, Any]]) -> None:
     export_path.parent.mkdir(parents=True, exist_ok=True)
     _prune_expired_exports(export_path.parent)
 
     fieldnames = [display_name for display_name, _ in EXPORT_FIELD_MAP]
-    with export_path.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in rows:
-            csv_row: dict[str, Any] = {}
-            for display_name, field_name in EXPORT_FIELD_MAP:
-                value = row.get(field_name)
-                if field_name in ("created_at", "updated_at") and isinstance(value, datetime):
-                    value = value.strftime("%Y-%m-%d %H:%M:%S")
-                csv_row[display_name] = value
-            writer.writerow(csv_row)
+    tmp_path = export_path.with_suffix(".csv.tmp")
+    try:
+        with tmp_path.open("w", newline="", encoding="utf-8-sig") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in rows:
+                csv_row: dict[str, Any] = {}
+                for display_name, field_name in EXPORT_FIELD_MAP:
+                    value = row.get(field_name)
+                    if field_name in ("created_at", "updated_at") and isinstance(value, datetime):
+                        value = value.strftime("%Y-%m-%d %H:%M:%S")
+                    csv_row[display_name] = _sanitize_csv_cell(value)
+                writer.writerow(csv_row)
+        os.replace(tmp_path, export_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 class AuditLogService:
@@ -258,7 +276,9 @@ class AuditLogService:
         start_time: datetime | None = None,
         end_time: datetime | None = None,
     ) -> dict[str, Any]:
-        if start_time and end_time and start_time > end_time:
+        normalized_start = normalize_app_datetime(start_time)
+        normalized_end = normalize_app_datetime(end_time)
+        if normalized_start and normalized_end and normalized_start > normalized_end:
             raise InvalidParameterError("开始时间不能晚于结束时间")
 
         base_q = audit_log_repository.build_query_filter(
@@ -276,8 +296,8 @@ class AuditLogService:
             log_level=log_level,
             keyword=keyword,
             min_response_time=min_response_time,
-            start_time=start_time,
-            end_time=end_time,
+            start_time=normalized_start,
+            end_time=normalized_end,
         )
         return await audit_log_repository.list_logs(
             page_size=page_size,
@@ -334,7 +354,9 @@ class AuditLogService:
         return await audit_log_repository.clear_logs(days)
 
     async def export_audit_logs(self, payload: AuditLogExportRequest) -> dict[str, Any]:
-        if payload.start_time and payload.end_time and payload.start_time > payload.end_time:
+        normalized_start = normalize_app_datetime(payload.start_time)
+        normalized_end = normalize_app_datetime(payload.end_time)
+        if normalized_start and normalized_end and normalized_start > normalized_end:
             raise InvalidParameterError("开始时间不能晚于结束时间")
 
         base_q = audit_log_repository.build_query_filter(
@@ -352,12 +374,14 @@ class AuditLogService:
             log_level=payload.log_level,
             keyword=payload.keyword,
             min_response_time=payload.min_response_time,
-            start_time=payload.start_time,
-            end_time=payload.end_time,
+            start_time=normalized_start,
+            end_time=normalized_end,
         )
-        rows = await audit_log_repository.list_for_export(base_q)
+        raw_rows = await audit_log_repository.list_for_export(base_q, limit=AUDIT_EXPORT_MAX_ROWS)
+        truncated = len(raw_rows) > AUDIT_EXPORT_MAX_ROWS
+        rows = raw_rows[:AUDIT_EXPORT_MAX_ROWS]
 
-        timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        timestamp = app_now().strftime("%Y%m%d%H%M%S")
         short_id = uuid.uuid4().hex[:6]
         export_file = f"auditlog_export_{timestamp}_{short_id}.csv"
         export_path = AUDIT_EXPORT_DIR / export_file
@@ -371,6 +395,7 @@ class AuditLogService:
         return {
             "filename": export_file,
             "count": len(rows),
+            "truncated": truncated,
             "ready": True,
         }
 

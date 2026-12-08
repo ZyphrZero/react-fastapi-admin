@@ -2,7 +2,6 @@ import json
 import unittest
 from types import SimpleNamespace
 
-from fastapi.responses import Response
 from starlette.requests import Request
 
 from app.api.v1.base.base import get_app_meta, register_user
@@ -66,7 +65,6 @@ class RegistrationFlowTestCase(unittest.TestCase):
                 await register_user(
                     RegisterSchema(username="alice", password="Password1!", nickname="Alice"),
                     make_register_request(),
-                    Response(),
                 )
 
             # Non-superuser cannot manage system settings.
@@ -80,12 +78,10 @@ class RegistrationFlowTestCase(unittest.TestCase):
             self.assertTrue(updated["registration_enabled"])
             self.assertTrue(settings.REGISTRATION_ENABLED)
 
-            # Registration succeeds, sets HttpOnly refresh cookie, omits refresh_token from JSON.
-            response = Response()
+            # Registration succeeds, sets HttpOnly refresh cookie directly on the returned response, omits refresh_token from JSON.
             register_resp = await register_user(
                 RegisterSchema(username="alice.dev", password="Password1!", nickname="Alice"),
                 make_register_request(),
-                response,
             )
             body = json.loads(register_resp.body)
             self.assertEqual(body["code"], 200)
@@ -93,7 +89,7 @@ class RegistrationFlowTestCase(unittest.TestCase):
             self.assertEqual(body["data"]["username"], "alice.dev")
             self.assertIn("access_token", body["data"])
             self.assertNotIn("refresh_token", body["data"])
-            self.assertIn("HttpOnly", response.headers.get("set-cookie", ""))
+            self.assertIn("HttpOnly", register_resp.headers.get("set-cookie", ""))
 
             created_user = await User.filter(username="alice.dev").prefetch_related("roles").first()
             self.assertIsNotNone(created_user)

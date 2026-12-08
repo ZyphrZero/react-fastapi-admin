@@ -2,7 +2,7 @@ from fastapi import APIRouter, Request
 from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import UploadFile
 
-from app.core.exceptions import AuthorizationError, ValidationError
+from app.core.exceptions import AuthorizationError, InvalidParameterError, ValidationError
 from app.core.dependency import CurrentUser
 from app.models import User
 from app.schemas.base import Success
@@ -44,21 +44,19 @@ def _build_application_settings(data: dict) -> ApplicationSettingsUpdate:
 
 
 async def _application_settings_from_form(form) -> ApplicationSettingsUpdate:
-    """Build application settings from multipart form-data, resolving the login-page image."""
+    """Build application settings from multipart form-data, validating fields before uploading."""
     action = (str(form.get("login_page_image_action") or "keep")).strip().lower()
     login_page_image_url = (str(form.get("login_page_image_url") or "")).strip()
+    image_file = None
 
     if action == "replace":
         image_file = form.get("login_page_image_file")
         if not isinstance(image_file, UploadFile):
             raise ValidationError("请选择要上传的登录页图片")
-        upload_result = await upload_service.upload_image(image_file)
-        login_page_image_url = upload_result["url"]
     elif action == "remove":
         login_page_image_url = ""
-    # action == "keep": keep the provided login_page_image_url
 
-    data: dict = {"login_page_image_url": login_page_image_url}
+    data: dict = {"login_page_image_url": "" if action == "replace" else login_page_image_url}
     for field in APPLICATION_TEXT_FIELDS + APPLICATION_NUMERIC_FIELDS:
         value = form.get(field)
         if value is not None:
@@ -67,7 +65,13 @@ async def _application_settings_from_form(form) -> ApplicationSettingsUpdate:
     if debug_value is not None:
         data["debug"] = debug_value
 
-    return _build_application_settings(data)
+    # Validate text/numeric/debug fields BEFORE uploading files to avoid orphan artifacts on validation errors.
+    validated = _build_application_settings(data)
+    if action == "replace" and image_file is not None:
+        upload_result = await upload_service.upload_image(image_file)
+        data["login_page_image_url"] = upload_result["url"]
+        validated = _build_application_settings(data)
+    return validated
 
 
 def ensure_superuser(current_user: User) -> None:
@@ -93,12 +97,18 @@ async def update_application_settings(
     current_user: CurrentUser,
 ):
     ensure_superuser(current_user)
-    content_type = request.headers.get("content-type", "")
+    content_type = (request.headers.get("content-type") or "").lower()
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
         payload = await _application_settings_from_form(form)
     else:
-        payload = _build_application_settings(await request.json())
+        try:
+            raw_json = await request.json()
+        except Exception as exc:
+            raise InvalidParameterError("请求体必须为合法 JSON") from exc
+        if not isinstance(raw_json, dict):
+            raise InvalidParameterError("请求体必须为 JSON 对象")
+        payload = _build_application_settings(raw_json)
     data = await system_setting_service.update_application_settings(payload, app=request.app)
     return Success(data=data, msg="基础设置已更新")
 

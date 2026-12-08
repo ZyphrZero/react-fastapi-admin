@@ -11,14 +11,15 @@ from app.utils.log_control import logger
 from app.utils.minio_utils import get_minio_client
 from app.utils.redis_utils import get_common_redis_client
 
-_MINIO_PROBE_TIMEOUT_SECONDS = 15
+_DB_PROBE_TIMEOUT_SECONDS = 5.0
+_MINIO_PROBE_TIMEOUT_SECONDS = 10.0
 
 
 async def check_db() -> bool:
-    """Probe the configured primary database connection via SELECT 1."""
+    """Probe the configured primary database connection via SELECT 1 with timeout."""
     try:
         conn = Tortoise.get_connection(settings.DB_CONNECTION)
-        await conn.execute_query("SELECT 1")
+        await asyncio.wait_for(conn.execute_query("SELECT 1"), timeout=_DB_PROBE_TIMEOUT_SECONDS)
         return True
     except Exception as exc:
         logger.warning(f"health/deps db 探测失败: {exc}")

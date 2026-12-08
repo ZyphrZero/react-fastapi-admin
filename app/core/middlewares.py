@@ -2,20 +2,22 @@ import re
 import time
 import uuid
 from typing import Any
+from urllib.parse import parse_qsl
 
 from fastapi import FastAPI
 from fastapi.responses import Response
 from fastapi.routing import APIRoute, get_route_path
 import orjson
 from starlette.datastructures import MutableHeaders
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.ctx import CTX_REQUEST_ID, CTX_USER_ID, CTX_USER_NAME
 from app.core.dependency import AuthControl
+from app.core.exceptions import global_exception_handler
 from app.models.admin import AuditLog
 from app.repositories.api_repository import ApiRepository
+from app.schemas.base import ApiResponse
 
 from .bgtask import BgTasks
 
@@ -30,24 +32,109 @@ class SimpleBaseMiddleware:
             return
 
         request = Request(scope, receive=receive)
-
-        response = await self.before_request(request) or self.app
-        await response(request.scope, request.receive, send)
-        await self.after_request(request)
+        token = await self.before_request(request)
+        try:
+            await self.app(request.scope, request.receive, send)
+        finally:
+            await self.after_request(request, token)
 
     async def before_request(self, request: Request):
-        return self.app
+        return None
 
-    async def after_request(self, request: Request):
+    async def after_request(self, request: Request, token: Any = None):
         return None
 
 
 class BackGroundTaskMiddleware(SimpleBaseMiddleware):
     async def before_request(self, request):
-        await BgTasks.init_bg_tasks_obj()
+        return await BgTasks.init_bg_tasks_obj()
 
-    async def after_request(self, request):
-        await BgTasks.execute_tasks()
+    async def after_request(self, request, token: Any = None):
+        try:
+            await BgTasks.execute_tasks()
+        finally:
+            BgTasks.reset_bg_tasks_obj(token)
+
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI middleware attaching baseline HTTP security headers to all responses."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+class IpWhitelistMiddleware:
+    """Pure ASGI middleware enforcing global IP allowlist and lightweight multi-worker settings sync."""
+
+    def __init__(self, app: ASGIApp, exempt_paths: list[str] | None = None) -> None:
+        self.app = app
+        self.exempt_paths = tuple(exempt_paths or ["/health"])
+
+    def _is_exempt(self, path: str) -> bool:
+        return any(path == exempt or path.startswith(f"{exempt.rstrip('/')}/") for exempt in self.exempt_paths)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        if not self._is_exempt(path):
+            from app.services.system_setting_service import system_setting_service
+
+            await system_setting_service.sync_runtime_settings_if_stale(app=scope.get("app"))
+            if AuthControl._ip_whitelist:
+                request = Request(scope)
+                client_ip = AuthControl.get_client_ip(request)
+                if not AuthControl.check_ip_whitelist(client_ip):
+                    response = ApiResponse.forbidden(msg="IP地址未授权访问")
+                    await response(scope, receive, send)
+                    return
+
+        await self.app(scope, receive, send)
+
+
+class UnhandledExceptionMiddleware:
+    """Pure ASGI exception boundary placed inside CORS, RequestId, and AuditLog middlewares."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception as exc:
+            if response_started:
+                raise
+            response = await global_exception_handler(Request(scope), exc)
+            await response(scope, receive, send)
 
 
 class DatabaseContextMiddleware:
@@ -71,7 +158,9 @@ class DatabaseContextMiddleware:
             await self.app(scope, receive, send)
 
 
-class HttpAuditLogMiddleware(BaseHTTPMiddleware):
+class HttpAuditLogMiddleware:
+    """Pure ASGI HTTP audit logging middleware with bounded capture and contextvars propagation."""
+
     sensitive_keys = {
         "password",
         "old_password",
@@ -88,7 +177,12 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
         "api_key",
         "private_key",
         "access_key_secret",
+        "oss_access_key_id",
         "oss_access_key_secret",
+        "minio_access_key",
+        "minio_secret_key",
+        "db_password",
+        "redis_password",
         "cookie",
         "set_cookie",
     }
@@ -111,18 +205,32 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
         "apikey",
         "privatekey",
         "accesskeysecret",
+        "ossaccesskeyid",
         "ossaccesskeysecret",
+        "minioaccesskey",
+        "miniosecretkey",
+        "dbpassword",
+        "redispassword",
         "cookie",
         "setcookie",
     }
+    _sensitive_raw_body_markers = (
+        "/access_token",
+        "/login",
+        "/register",
+        "/refresh_token",
+        "/update_password",
+        "/reset_password",
+        "/system_settings/",
+    )
 
-    def __init__(self, app, methods: list[str], exclude_paths: list[str]):
-        super().__init__(app)
+    def __init__(self, app: ASGIApp, methods: list[str], exclude_paths: list[str]):
+        self.app = app
         self.methods = methods
         self.exclude_paths = exclude_paths
-        self.max_body_size = 1024 * 1024  # 1 MB response-body size limit.
-        # Compile regular expressions up front for better performance.
-        self.exclude_paths_regex = [re.compile(path, re.I) for path in exclude_paths]
+        self.max_body_size = 1024 * 1024  # 1 MB response-body capture limit.
+        self.max_request_capture_size = 64 * 1024  # 64 KB bounded request-body audit capture.
+        self._exclude_prefixes = tuple(path.lower() for path in exclude_paths if path)
 
     def _is_sensitive_key(self, key: str) -> bool:
         lowered = key.lower()
@@ -226,51 +334,84 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
             grouped.setdefault(key, []).append(value)
         return {key: (values[0] if len(values) == 1 else values) for key, values in grouped.items()}
 
+    def _parse_captured_request_body(
+        self,
+        body_bytes: bytes,
+        *,
+        content_type: str,
+        path: str,
+        truncated: bool = False,
+    ) -> Any:
+        lowered_ct = (content_type or "").lower()
+        if "multipart/form-data" in lowered_ct:
+            return {"multipart": True, "message": "Multipart upload body omitted from audit log"}
+        if truncated:
+            return {"truncated": True, "message": "Request body too large to log"}
+        if not body_bytes:
+            return None
+
+        is_sensitive_route = any(marker in (path or "").lower() for marker in self._sensitive_raw_body_markers)
+
+        if "application/json" in lowered_ct:
+            try:
+                body = orjson.loads(body_bytes)
+                if isinstance(body, dict):
+                    normalized: dict[str, Any] = {}
+                    for k, v in body.items():
+                        if hasattr(v, "filename"):
+                            normalized[k] = v.filename
+                        elif isinstance(v, list) and v and hasattr(v[0], "filename"):
+                            normalized[k] = [file.filename for file in v]
+                        else:
+                            normalized[k] = v
+                    return normalized
+                return body
+            except (orjson.JSONDecodeError, ValueError):
+                if is_sensitive_route:
+                    return {"raw_body": "***REDACTED***"}
+                return {"raw_body": body_bytes.decode("utf-8", errors="replace")[:1000]}
+
+        if "application/x-www-form-urlencoded" in lowered_ct:
+            parsed_pairs = parse_qsl(body_bytes.decode("utf-8", errors="replace"), keep_blank_values=True)
+            grouped: dict[str, Any] = {}
+            for k, v in parsed_pairs:
+                if k in grouped:
+                    if isinstance(grouped[k], list):
+                        grouped[k].append(v)
+                    else:
+                        grouped[k] = [grouped[k], v]
+                else:
+                    grouped[k] = v
+            return grouped
+
+        if is_sensitive_route:
+            return {"raw_body": "***REDACTED***"}
+        return {"raw_body": body_bytes.decode("utf-8", errors="replace")[:1000]}
+
     async def extract_request_body(self, request: Request) -> Any:
         if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
             return None
 
+        content_type = request.headers.get("content-type", "").lower()
+        if "multipart/form-data" in content_type:
+            return {"multipart": True, "message": "Multipart upload body omitted from audit log"}
+
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > self.max_request_capture_size:
+                    return {"truncated": True, "message": "Request body too large to log"}
+            except ValueError:
+                pass
+
         try:
             body_bytes = await request.body()
-            if not body_bytes:
-                return None
-
-            content_type = request.headers.get("content-type", "").lower()
-            if "application/json" in content_type:
-                try:
-                    body = orjson.loads(body_bytes)
-                    if isinstance(body, dict):
-                        normalized: dict[str, Any] = {}
-                        for k, v in body.items():
-                            if hasattr(v, "filename"):
-                                normalized[k] = v.filename
-                            elif isinstance(v, list) and v and hasattr(v[0], "filename"):
-                                normalized[k] = [file.filename for file in v]
-                            else:
-                                normalized[k] = v
-                        return normalized
-                    return body
-                except (orjson.JSONDecodeError, ValueError):
-                    return {"raw_body": body_bytes.decode("utf-8", errors="replace")[:1000]}
-
-            if "application/x-www-form-urlencoded" in content_type or "multipart/form-data" in content_type:
-                try:
-                    form = await request.form()
-                    form_payload: dict[str, Any] = {}
-                    for k, v in form.items():
-                        if hasattr(v, "filename") and hasattr(v, "size"):
-                            form_payload[k] = {
-                                "filename": getattr(v, "filename", "unknown"),
-                                "content_type": getattr(v, "content_type", "unknown"),
-                                "size": getattr(v, "size", 0),
-                            }
-                        else:
-                            form_payload[k] = str(v)
-                    return form_payload
-                except Exception as exc:
-                    return {"form_parse_error": str(exc)[:200]}
-
-            return {"raw_body": body_bytes.decode("utf-8", errors="replace")[:1000]}
+            return self._parse_captured_request_body(
+                body_bytes,
+                content_type=content_type,
+                path=request.url.path,
+                truncated=len(body_bytes) > self.max_request_capture_size,
+            )
         except Exception as exc:
             return {"parse_error": str(exc)[:200]}
 
@@ -365,10 +506,10 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
                 too_large = False
                 async for chunk in response.body_iterator:
                     chunk_bytes = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8")
-                    chunks.append(chunk_bytes)
                     total_bytes += len(chunk_bytes)
                     if total_bytes > self.max_body_size:
                         too_large = True
+                    chunks.append(chunk_bytes)
 
                 async def replay_body_iterator():
                     for item in chunks:
@@ -497,15 +638,22 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
         return data
 
     async def should_skip_log(self, request: Request) -> bool:
-        """Return whether audit logging should be skipped for the request."""
-        # Check the request method.
+        """Return whether audit logging should be skipped using anchored prefix/exact matching."""
         if request.method not in self.methods:
             return True
 
-        # Check excluded paths.
-        path = request.url.path
-        for pattern in self.exclude_paths_regex:
-            if pattern.search(path):
+        path = (request.url.path or "").lower()
+        for prefix in self._exclude_prefixes:
+            if prefix.endswith("/"):
+                if path.startswith(prefix):
+                    return True
+            elif path == prefix or path.startswith(f"{prefix}/"):
+                return True
+
+        # When production SPAStaticFiles is mounted at /, skip non-API frontend route/asset GETs.
+        if self._exclude_prefixes and not path.startswith("/api/"):
+            app_obj = request.scope.get("app")
+            if app_obj is not None and any(getattr(r, "name", None) == "frontend" for r in getattr(app_obj, "routes", ())):
                 return True
 
         return False
@@ -590,14 +738,164 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
 
         return response
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        """Handle request dispatch."""
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Pure ASGI entrypoint that captures bounded request/response payloads without BaseHTTPMiddleware task isolation."""
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
+        if await self.should_skip_log(request):
+            await self.app(scope, receive, send)
+            return
+
         start_perf = time.perf_counter()
-        await self.before_request(request)
-        response = await call_next(request)
+        query_params = self.extract_query_params(request)
+        request_headers = self.extract_request_headers(request)
+        content_type = request.headers.get("content-type", "").lower()
+        is_write_method = request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        is_multipart = "multipart/form-data" in content_type
+        content_length_raw = request.headers.get("content-length")
+        declared_too_large = False
+        if content_length_raw:
+            try:
+                declared_too_large = int(content_length_raw) > self.max_request_capture_size
+            except ValueError:
+                declared_too_large = False
+
+        should_capture_req_body = is_write_method and not is_multipart and not declared_too_large
+        req_chunks: list[bytes] = []
+        req_total = 0
+        req_truncated = declared_too_large
+        replay_messages: list[Message] = []
+        upstream_exhausted = False
+
+        # For small non-multipart payloads (<= 64KB), read bounded chunks upfront so routes that
+        # never read request.body() (e.g., rejected auth/RBAC or path-only POSTs) are still audited,
+        # without ever buffering large payloads or multipart uploads into memory.
+        if should_capture_req_body:
+            while True:
+                msg = await receive()
+                replay_messages.append(msg)
+                if msg["type"] == "http.request":
+                    chunk = msg.get("body") or b""
+                    if chunk:
+                        req_total += len(chunk)
+                        if req_total <= self.max_request_capture_size:
+                            req_chunks.append(chunk)
+                        else:
+                            req_truncated = True
+                            req_chunks.clear()
+                            break
+                    if not msg.get("more_body", False):
+                        upstream_exhausted = True
+                        break
+                else:
+                    upstream_exhausted = True
+                    break
+
+        replay_idx = 0
+
+        async def receive_wrapper() -> Message:
+            nonlocal replay_idx
+            if replay_idx < len(replay_messages):
+                msg = replay_messages[replay_idx]
+                replay_idx += 1
+                return msg
+            if upstream_exhausted:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            return await receive()
+
+        response_status = 500
+        response_headers_raw: list[tuple[bytes, bytes]] = []
+        resp_chunks: list[bytes] = []
+        resp_total = 0
+        resp_truncated = False
+        resp_skip_binary = False
+        resp_content_type = ""
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal response_status, response_headers_raw, resp_total, resp_truncated, resp_skip_binary, resp_content_type
+            if message["type"] == "http.response.start":
+                response_status = int(message.get("status", 500))
+                response_headers_raw = list(message.get("headers") or ())
+                hdr_map = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in response_headers_raw}
+                resp_content_type = (hdr_map.get("content-type") or "").lower()
+                cl_str = hdr_map.get("content-length")
+                if cl_str:
+                    try:
+                        if int(cl_str) > self.max_body_size:
+                            resp_truncated = True
+                    except ValueError:
+                        pass
+                if resp_content_type.startswith(("image/", "audio/", "video/", "font/")) or any(
+                    marker in resp_content_type
+                    for marker in (
+                        "application/octet-stream",
+                        "application/pdf",
+                        "application/zip",
+                        "application/vnd",
+                        "multipart/",
+                    )
+                ):
+                    resp_skip_binary = True
+            elif message["type"] == "http.response.body":
+                if not resp_truncated and not resp_skip_binary:
+                    chunk = message.get("body") or b""
+                    if chunk:
+                        resp_total += len(chunk)
+                        if resp_total <= self.max_body_size:
+                            resp_chunks.append(chunk)
+                        else:
+                            resp_truncated = True
+                            resp_chunks.clear()
+            await send(message)
+
+        await self.app(scope, receive_wrapper, send_wrapper)
+
         process_time = max(0, round((time.perf_counter() - start_perf) * 1000))
-        await self.after_request(request, response, process_time)
-        return response
+        req_body_parsed = (
+            self._parse_captured_request_body(
+                b"".join(req_chunks),
+                content_type=content_type,
+                path=request.url.path,
+                truncated=req_truncated,
+            )
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            else None
+        )
+        request.state.query_params = query_params
+        request.state.request_body = req_body_parsed
+        request.state.request_headers = request_headers
+
+        # Reconstruct lightweight Response wrapper for helper compatibility.
+        resp_headers_dict = {k.decode("latin-1"): v.decode("latin-1") for k, v in response_headers_raw}
+        response_stub = Response(status_code=response_status, headers=resp_headers_dict)
+        if resp_skip_binary:
+            raw_response_body: Any = {"truncated": True, "message": f"Binary response skipped: {resp_content_type}"}
+        elif resp_truncated:
+            raw_response_body = {"truncated": True, "message": "Response too large to log"}
+        else:
+            raw_response_body = await self.lenient_json(b"".join(resp_chunks))
+
+        data = await self.get_request_log(request=request, response=response_stub)
+        data["response_time"] = process_time
+        data["query_params"] = (
+            self.redact_sensitive_data(self.safe_serialize(query_params)) if query_params is not None else None
+        )
+        data["request_body"] = (
+            self.redact_sensitive_data(self.safe_serialize(req_body_parsed)) if req_body_parsed is not None else None
+        )
+        data["request_headers"] = self.safe_serialize(request_headers)
+
+        serialized_response_body = self.redact_sensitive_data(self.safe_serialize(raw_response_body))
+        response_code, error_msg = self.extract_response_outcome(response_status, serialized_response_body)
+        data["response_body"] = serialized_response_body
+        data["response_headers"] = self.extract_response_headers(response_stub)
+        data["response_code"] = response_code
+        data["error_msg"] = error_msg
+
+        await BgTasks.add_task(AuditLog.create, **data)
 
 
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")

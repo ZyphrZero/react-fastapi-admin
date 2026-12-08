@@ -74,7 +74,7 @@ class OverviewContractTestCase(unittest.IsolatedAsyncioTestCase):
         today_logs = MagicMock()
         today_logs.count = AsyncMock(return_value=7)
         recent_logs_query = MagicMock()
-        recent_logs_query.order_by.return_value.limit = AsyncMock(return_value=recent_logs)
+        recent_logs_query.only.return_value.order_by.return_value.limit = AsyncMock(return_value=recent_logs)
         chart_rows_query = MagicMock()
         chart_rows_query.values = AsyncMock(return_value=[{"module": "审计日志", "status": 200}])
 

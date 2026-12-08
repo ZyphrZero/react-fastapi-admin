@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from tortoise import Tortoise
+from tortoise.exceptions import IntegrityError
 from tortoise.expressions import Q
 
+from app.core.exceptions import AuthorizationError, ValidationError
 from app.core.navigation import (
     find_unknown_menu_paths,
     get_assignable_menu_tree,
     normalize_menu_paths,
 )
 from app.core.transactions import managed_transaction
-from app.core.exceptions import ValidationError
 from app.models import User
 from app.repositories import api_repository, role_repository
 from app.schemas.roles import RoleCreate, RoleUpdate
@@ -41,8 +43,7 @@ class RoleAdminService:
         all_roles = await role_repository.model.all().only("id", "name")
         total_roles = len(all_roles)
         builtin_count = sum(1 for r in all_roles if r.name in BUILTIN_ROLE_NAMES)
-        all_role_ids = [r.id for r in all_roles]
-        assigned_users_total = await User.filter(roles__id__in=all_role_ids).count() if all_role_ids else 0
+        assigned_users_total = await User.filter(roles__id__not_isnull=True).distinct().count() if total_roles else 0
 
         return {
             "data": data,
@@ -119,18 +120,29 @@ class RoleAdminService:
             menu_paths=menu_paths,
             api_ids=api_ids,
         )
-        async with managed_transaction():
-            await role_repository.create(
-                {
-                    "name": role_in.name,
-                    "desc": role_in.desc,
-                    "menu_paths": menu_paths,
-                    "api_ids": api_ids,
-                }
-            )
+        try:
+            async with managed_transaction():
+                await role_repository.create(
+                    {
+                        "name": role_in.name,
+                        "desc": role_in.desc,
+                        "menu_paths": menu_paths,
+                        "api_ids": api_ids,
+                    }
+                )
+        except IntegrityError as exc:
+            raise ValidationError("该角色名称已存在") from exc
 
     async def update_role(self, role_in: RoleUpdate, *, actor: User) -> None:
         current_role = await role_repository.get_or_raise(role_in.id, "角色不存在")
+        current_name = getattr(current_role, "name", "")
+        is_builtin = current_name in BUILTIN_ROLE_NAMES
+        if is_builtin:
+            if not actor.is_superuser:
+                raise AuthorizationError("只有超级管理员可以修改内置系统角色")
+            if role_in.name is not None and role_in.name != current_name:
+                raise ValidationError("内置系统角色禁止重命名")
+
         if role_in.name and await role_repository.exists_by_name(role_in.name, exclude_id=role_in.id):
             raise ValidationError("该角色名称已存在")
 
@@ -151,12 +163,21 @@ class RoleAdminService:
         else:
             await admin_permission_service.ensure_can_manage_role(actor=actor, role=current_role, action="修改")
 
-        async with managed_transaction():
-            await role_repository.update(role_in.id, update_data)
+        try:
+            async with managed_transaction():
+                await role_repository.update(role_in.id, update_data)
+        except IntegrityError as exc:
+            raise ValidationError("该角色名称已存在") from exc
 
     async def delete_role(self, role_id: int, *, actor: User) -> None:
         role = await role_repository.get_or_raise(role_id, "角色不存在")
+        if getattr(role, "name", "") in BUILTIN_ROLE_NAMES:
+            raise ValidationError("内置系统角色禁止删除")
         await admin_permission_service.ensure_can_manage_role(actor=actor, role=role, action="删除")
+        if getattr(Tortoise, "_inited", False):
+            assigned_count = await role_repository.count_users_for_role(role_id)
+            if assigned_count > 0:
+                raise ValidationError(f"该角色已分配给 {assigned_count} 名用户，请先解除绑定后再删除")
         async with managed_transaction():
             await role_repository.remove(role_id)
 

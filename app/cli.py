@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import platform
 from collections.abc import Awaitable, Callable, Sequence
 
@@ -44,18 +45,26 @@ def serve() -> None:
 def build_server_options() -> dict[str, int]:
     current_platform = platform.system().lower()
 
-    if current_platform == "windows":
+    if current_platform == "windows" or settings.DB_CONNECTION == "sqlite" or settings.server_reload_enabled:
         return {"workers": 1}
+
+    configured_workers = settings.SERVER_WORKERS
+    if configured_workers is not None:
+        workers = max(1, configured_workers)
+    elif current_platform == "linux":
+        workers = min(4, max(1, os.cpu_count() or 1))
+    else:
+        workers = 1
 
     if current_platform == "linux":
         return {
-            "workers": 8,
-            "runtime_threads": 10,
-            "runtime_blocking_threads": 4,
-            "blocking_threads": 1,
+            "workers": workers,
+            "runtime_threads": 2,
+            "runtime_blocking_threads": 2,
+            "blocking_threads": 2,
         }
 
-    return {}
+    return {"workers": workers}
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -11,14 +11,17 @@ from .middlewares import (
     BackGroundTaskMiddleware,
     DatabaseContextMiddleware,
     HttpAuditLogMiddleware,
+    IpWhitelistMiddleware,
     RequestIdMiddleware,
+    SecurityHeadersMiddleware,
+    UnhandledExceptionMiddleware,
 )
 
 
 def make_middlewares() -> list[Middleware]:
     middleware = [
         Middleware(RequestIdMiddleware),
-        Middleware(DatabaseContextMiddleware),
+        Middleware(SecurityHeadersMiddleware),
         Middleware(
             CORSMiddleware,
             allow_origins=settings.CORS_ORIGINS,
@@ -26,37 +29,31 @@ def make_middlewares() -> list[Middleware]:
             allow_methods=settings.CORS_ALLOW_METHODS,
             allow_headers=settings.CORS_ALLOW_HEADERS,
         ),
+        Middleware(DatabaseContextMiddleware),
+        Middleware(IpWhitelistMiddleware, exempt_paths=["/health"]),
         Middleware(BackGroundTaskMiddleware),
-    ]
-
-    if settings.LOG_ENABLE_ACCESS_LOG:
-        middleware.append(
-            Middleware(
-                AccessLogMiddleware,
-                skip_paths=["/docs", "/redoc", "/openapi.json", "/favicon.ico", "/static/", "/health"],
-            )
-        )
-
-    middleware.append(
+        Middleware(
+            AccessLogMiddleware,
+            skip_paths=["/docs", "/redoc", "/openapi.json", "/favicon.ico", "/static/", "/assets/", "/health"],
+        ),
         Middleware(
             HttpAuditLogMiddleware,
             methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
             exclude_paths=[
                 "/health",
                 "/docs",
+                "/redoc",
                 "/openapi.json",
+                "/favicon.ico",
                 "/static/",
+                "/assets/",
                 "/api/v1/auditlog/list",
                 "/api/v1/auditlog/detail",
-                "/api/v1/auditlog/delete",
-                "/api/v1/auditlog/batch_delete",
-                "/api/v1/auditlog/clear",
-                "/api/v1/auditlog/export",
-                "/api/v1/auditlog/download",
                 "/api/v1/auditlog/statistics",
             ],
-        )
-    )
+        ),
+        Middleware(UnhandledExceptionMiddleware),
+    ]
 
     return middleware
 

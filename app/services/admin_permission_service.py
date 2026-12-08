@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from tortoise import Tortoise
+
 from app.core.exceptions import AuthorizationError
 from app.models.admin import Role, User
 from app.repositories import role_repository
@@ -126,6 +128,27 @@ class AdminPermissionService:
         next_scope = PermissionScope.from_bundle(menu_paths=next_menu_paths, api_ids=next_api_ids)
         if not actor_scope.strictly_includes(next_scope):
             raise AuthorizationError("不能修改为同级或更高权限角色")
+
+        # Prevent multi-role aggregation peer-escalation: every affected non-superuser holder's
+        # combined scope after updating this role must still remain strictly within actor_scope.
+        if getattr(Tortoise, "_inited", False) and getattr(current_role, "id", None) is not None:
+            affected_users = await User.filter(roles__id=current_role.id).prefetch_related("roles")
+            for holder in affected_users:
+                if holder.is_superuser:
+                    raise AuthorizationError("不能修改已分配给超级管理员的角色")
+                combined_menus: set[str] = set(next_scope.menu_paths)
+                combined_apis: set[int] = set(next_scope.api_ids)
+                for other_role in holder.roles:
+                    if other_role.id == current_role.id:
+                        continue
+                    combined_menus.update(other_role.menu_paths or [])
+                    combined_apis.update(int(api_id) for api_id in (other_role.api_ids or []))
+                combined_scope = PermissionScope.from_bundle(
+                    menu_paths=list(combined_menus),
+                    api_ids=list(combined_apis),
+                )
+                if not actor_scope.strictly_includes(combined_scope):
+                    raise AuthorizationError("该修改会导致部分绑定用户聚合权限达到或超过当前操作者权限")
 
 
 admin_permission_service = AdminPermissionService()

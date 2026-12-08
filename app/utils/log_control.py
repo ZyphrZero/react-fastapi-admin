@@ -6,17 +6,77 @@ Logging control module.
 Provides a unified logging system built on loguru, including logging setup and access log middleware.
 """
 
+import os
+import re
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 from loguru import logger
-from starlette.datastructures import URL
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.ctx import CTX_REQUEST_ID, CTX_TASK_RUN_ID
 from app.settings import settings
+
+_SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3}
+_SIZE_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)\s*$", re.IGNORECASE)
+
+
+def _parse_size_bytes(size_spec: str) -> int | None:
+    match = _SIZE_PATTERN.match(str(size_spec or ""))
+    if not match:
+        return None
+    amount = float(match.group(1))
+    unit = match.group(2).upper()
+    return max(1024, int(amount * _SIZE_UNITS[unit]))
+
+
+def _build_combined_rotation(time_spec: str, max_file_size: str):
+    """Combine size-based and time-based rotation so LOG_MAX_FILE_SIZE is enforced alongside LOG_ROTATION."""
+    max_bytes = _parse_size_bytes(max_file_size)
+    normalized_time = str(time_spec or "").strip()
+    if not max_bytes:
+        return normalized_time or "1 day"
+
+    # Support daily clock time (HH:MM) or day/hour intervals combined with max file size.
+    clock_match = re.fullmatch(r"(\d{2}):(\d{2})", normalized_time)
+    interval_match = re.fullmatch(r"(\d+)\s*(day|days|hour|hours|minute|minutes)", normalized_time, re.IGNORECASE)
+    if not clock_match and not interval_match:
+        return normalized_time or f"{max_bytes} B"
+
+    state: dict[str, datetime | None] = {"next_rotation": None}
+
+    def _compute_next(now: datetime) -> datetime:
+        if clock_match:
+            target = now.replace(hour=int(clock_match.group(1)), minute=int(clock_match.group(2)), second=0, microsecond=0)
+            if target <= now:
+                target += timedelta(days=1)
+            return target
+        assert interval_match is not None
+        qty = int(interval_match.group(1))
+        unit = interval_match.group(2).lower()
+        if unit.startswith("day"):
+            return now + timedelta(days=qty)
+        if unit.startswith("hour"):
+            return now + timedelta(hours=qty)
+        return now + timedelta(minutes=qty)
+
+    def _should_rotate(message, file) -> bool:
+        file.seek(0, os.SEEK_END)
+        if file.tell() + len(message.encode("utf-8", errors="ignore")) >= max_bytes:
+            return True
+        now = message.record["time"].replace(tzinfo=None)
+        if state["next_rotation"] is None:
+            state["next_rotation"] = _compute_next(now)
+            return False
+        if now >= state["next_rotation"]:
+            state["next_rotation"] = _compute_next(now)
+            return True
+        return False
+
+    return _should_rotate
 
 
 def _console_sink(message: str) -> None:
@@ -37,67 +97,41 @@ class LogManager:
         self._is_configured = False
 
     def get_log_config(self) -> dict:
-        """Return the effective log configuration."""
-        config = {
+        """Return the effective log configuration honoring runtime/env settings across all environments."""
+        return {
             "log_dir": str(settings.logs_path),
             "log_retention_days": settings.LOG_RETENTION_DAYS,
             "log_rotation": settings.LOG_ROTATION,
-            "debug_mode": settings.DEBUG,
+            "debug_mode": False if settings.is_production else settings.DEBUG,
             "max_file_size": settings.LOG_MAX_FILE_SIZE,
         }
 
-        # Apply production-focused overrides.
-        if settings.is_production:
-            config.update(
-                {
-                    "log_retention_days": 30,
-                    "log_rotation": "00:00",
-                    "debug_mode": False,
-                    "max_file_size": "50 MB",
-                }
-            )
-
-        return config
-
     def setup_logger(self, force: bool = False, **kwargs):
         """
-        Configure the application logger.
-
-        Args:
-            force: Whether to force reconfiguration.
-            **kwargs: Logging configuration overrides.
+        Configure the application logger safely (validates log directory before removing existing handlers).
         """
         if self._is_configured and not force:
             return logger
 
-        if force:
-            logger.remove()
-            self._is_configured = False
-
         config = self.get_log_config()
         config.update(kwargs)
 
-        # Remove the default handlers.
-        logger.remove()
+        # Validate & create the log directory BEFORE stripping active sinks so invalid config never silences logging.
+        log_path = Path(config["log_dir"])
+        log_path.mkdir(parents=True, exist_ok=True)
+        rotation_rule = _build_combined_rotation(config["log_rotation"], config["max_file_size"])
+        retention_rule = f"{config['log_retention_days']} days"
+        log_level = "DEBUG" if config["debug_mode"] else "INFO"
+
+        # Use Loguru dynamic date placeholders + PID suffix on multi-worker Linux to prevent rotation races.
+        pid_suffix = f"_p{os.getpid()}" if (sys.platform != "win32" and (settings.SERVER_WORKERS or 0) > 1) else ""
+        log_file = log_path / f"{{time:YYYY-MM-DD}}{pid_suffix}.log"
+        error_log_file = log_path / f"error_{{time:YYYY-MM-DD}}{pid_suffix}.log"
 
         def _context_patcher(record):
             record["extra"].setdefault("request_id", CTX_REQUEST_ID.get() or "-")
             record["extra"].setdefault("task_run_id", CTX_TASK_RUN_ID.get() or "-")
 
-        logger.configure(patcher=_context_patcher)
-
-        # Compute the effective log level.
-        log_level = "DEBUG" if config["debug_mode"] else "INFO"
-
-        # Ensure the log directory exists.
-        log_path = Path(config["log_dir"])
-        log_path.mkdir(parents=True, exist_ok=True)
-
-        # Use the current date in the log file name.
-        today = datetime.now().strftime("%Y-%m-%d")
-        log_file = log_path / f"{today}.log"
-
-        # Console output settings.
         console_format = (
             "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | "
             "<level>{level: <8}</level> | "
@@ -105,14 +139,16 @@ class LogManager:
             "[<magenta>{extra[request_id]}</magenta>] "
             "<level>{message}</level>"
         )
-
-        # File output settings.
         file_format = (
             "{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{function}:{line} | "
             "[{extra[request_id]}] [{extra[task_run_id]}] {message}"
         )
 
-        # Add console logging.
+        # Remove old handlers only after inputs and directory are validated.
+        logger.remove()
+        self._is_configured = False
+        logger.configure(patcher=_context_patcher)
+
         logger.add(
             sink=_console_sink,
             format=console_format,
@@ -122,11 +158,10 @@ class LogManager:
             diagnose=config["debug_mode"],
         )
 
-        # Add the main file logger.
         logger.add(
             sink=str(log_file),
-            rotation=config["log_rotation"],
-            retention=f"{config['log_retention_days']} days",
+            rotation=rotation_rule,
+            retention=retention_rule,
             format=file_format,
             level=log_level,
             encoding="utf-8",
@@ -136,12 +171,10 @@ class LogManager:
             compression="zip",
         )
 
-        # Persist error logs to a dedicated file.
-        error_log_file = log_path / f"error_{today}.log"
         logger.add(
             sink=str(error_log_file),
-            rotation=config["log_rotation"],
-            retention=f"{config['log_retention_days']} days",
+            rotation=rotation_rule,
+            retention=retention_rule,
             format=file_format,
             level="ERROR",
             encoding="utf-8",
@@ -153,7 +186,6 @@ class LogManager:
 
         self._is_configured = True
 
-        # Log the resolved configuration.
         logger.info(f"Logging system configured - environment: {settings.APP_ENV}")
         logger.info(f"Log directory: {config['log_dir']}")
         logger.info(f"Debug mode: {config['debug_mode']}")
@@ -164,20 +196,27 @@ class LogManager:
 
 class AccessLogMiddleware:
     """
-    Pure ASGI HTTP access log middleware.
-    Records access logs for HTTP requests without BaseHTTPMiddleware stream overhead.
+    Pure ASGI HTTP access log middleware that respects runtime `LOG_ENABLE_ACCESS_LOG` dynamically.
     """
 
     def __init__(self, app: Optional[ASGIApp], skip_paths: Optional[list[str]] = None):
         self.app = app
         self.skip_paths = skip_paths or ["/docs", "/redoc", "/openapi.json", "/favicon.ico"]
+        self._skip_prefixes = tuple(path.lower() for path in self.skip_paths if path)
 
     def should_skip_logging(self, path: str) -> bool:
-        """Return whether logging should be skipped for the given path."""
-        return any(skip_path in path for skip_path in self.skip_paths)
+        """Return whether logging should be skipped using anchored prefix/exact matching."""
+        normalized = (path or "").lower()
+        for prefix in self._skip_prefixes:
+            if prefix.endswith("/"):
+                if normalized.startswith(prefix):
+                    return True
+            elif normalized == prefix or normalized.startswith(f"{prefix}/"):
+                return True
+        return False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] != "http" or not settings.LOG_ENABLE_ACCESS_LOG:
             await self.app(scope, receive, send)
             return
 
@@ -186,11 +225,13 @@ class AccessLogMiddleware:
             await self.app(scope, receive, send)
             return
 
+        from app.core.dependency import AuthControl
+
         start_time = time.perf_counter()
-        client = scope.get("client")
-        client_host = client[0] if client else "unknown"
+        client_host = AuthControl.get_client_ip(Request(scope))
         method = scope.get("method", "")
-        url = str(URL(scope=scope))
+        # Omit raw query string so tokens/credentials in query parameters are never written to access logs.
+        logged_target = path
 
         user_agent = ""
         for header_name, header_value in scope.get("headers") or ():
@@ -214,7 +255,7 @@ class AccessLogMiddleware:
                 f"HTTP ERROR | "
                 f"{client_host} | "
                 f"{method} | "
-                f"{url} | "
+                f"{logged_target} | "
                 f"{process_time:.3f}s | "
                 f"Exception: {str(exc)}"
             )
@@ -226,7 +267,7 @@ class AccessLogMiddleware:
             f"HTTP {resolved_status} | "
             f"{client_host} | "
             f"{method} | "
-            f"{url} | "
+            f"{logged_target} | "
             f"{process_time:.3f}s | "
             f"UA: {user_agent[:100]}"
         )

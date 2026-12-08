@@ -1,11 +1,18 @@
 from fastapi import APIRouter, Query
 
 from app.api.catalog import build_api_catalog_route_definitions
+from app.core.dependency import CurrentUser
+from app.core.exceptions import AuthorizationError
 from app.schemas import Success, SuccessExtra
 from app.schemas.apis import ApiBatchTagsUpdate, ApiTagRename, ApiUpdate
 from app.services import api_admin_service
 
 router = APIRouter()
+
+
+def _ensure_superuser(current_user: CurrentUser, detail: str = "只有超级管理员可以执行此操作") -> None:
+    if not current_user.is_superuser:
+        raise AuthorizationError(detail)
 
 
 @router.get("/list", summary="查看API列表")
@@ -65,15 +72,21 @@ async def rename_api_tag(payload: ApiTagRename):
 
 
 @router.delete("/delete", summary="删除Api")
-async def delete_api(api_id: int = Query(..., ge=1, description="ApiID")):
+async def delete_api(
+    current_user: CurrentUser,
+    api_id: int = Query(..., ge=1, description="ApiID"),
+):
+    _ensure_superuser(current_user, "只有超级管理员可以删除 API")
     await api_admin_service.delete_api(api_id)
     return Success(msg="删除成功")
 
 
 @router.post("/refresh", summary="刷新API列表")
 async def refresh_api(
+    current_user: CurrentUser,
     overwrite_custom: bool = Query(False, description="是否强制重置人工自定义的描述和模块标签为代码定义"),
 ):
+    _ensure_superuser(current_user, "只有超级管理员可以刷新 API 目录")
     result = await api_admin_service.refresh_api_catalog(
         build_api_catalog_route_definitions(),
         overwrite_custom=overwrite_custom,

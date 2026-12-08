@@ -5,7 +5,6 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.schemas.base import ApiResponse
 from app.utils.log_control import logger
-import traceback
 
 
 class SettingNotFound(Exception):
@@ -39,40 +38,43 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
     # Record exception details.
     logger.warning(f"HTTP exception - status_code: {status_code}, detail: {detail}, path: {request.url.path}")
 
-    # Return the appropriate response by status code.
+    # Return the appropriate response by status code, preserving RFC headers such as Allow / WWW-Authenticate.
     if status_code == 401:
-        return ApiResponse.unauthorized(msg=detail, data=data)
+        response = ApiResponse.unauthorized(msg=detail, data=data)
     elif status_code == 403:
-        return ApiResponse.forbidden(msg=detail, data=data)
+        response = ApiResponse.forbidden(msg=detail, data=data)
     elif status_code == 404:
-        return ApiResponse.not_found(msg=detail, data=data)
+        response = ApiResponse.not_found(msg=detail, data=data)
     elif status_code == 422:
-        return ApiResponse.validation_error(msg=detail, data=data)
+        response = ApiResponse.validation_error(msg=detail, data=data)
     elif status_code == 429:
-        return ApiResponse.fail(msg=detail, code=429, data=data)
+        response = ApiResponse.fail(msg=detail, code=429, data=data)
     elif 400 <= status_code < 500:
-        return ApiResponse.fail(msg=detail, code=status_code, data=data)
+        response = ApiResponse.fail(msg=detail, code=status_code, data=data)
     else:
-        return ApiResponse.error(msg=detail, code=status_code, data=data)
+        response = ApiResponse.error(msg=detail, code=status_code, data=data)
+
+    if exc.headers:
+        for header_name, header_value in exc.headers.items():
+            response.headers[header_name] = header_value
+    return response
 
 
 async def starlette_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     """
     Starlette HTTP exception handler.
     """
-    return await http_exception_handler(request, HTTPException(status_code=exc.status_code, detail=exc.detail))
+    return await http_exception_handler(
+        request,
+        HTTPException(status_code=exc.status_code, detail=exc.detail, headers=getattr(exc, "headers", None)),
+    )
 
 
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """
     Global exception handler for uncaught exceptions.
     """
-    # Record the full exception details.
-    logger.error(f"Unhandled exception: {type(exc).__name__}: {str(exc)}")
-    logger.error(f"Request path: {request.url.path}")
-    logger.error(f"Exception traceback:\n{traceback.format_exc()}")
-
-    # Return a unified error response.
+    logger.opt(exception=exc).error(f"Unhandled exception on {request.method} {request.url.path}: {type(exc).__name__}")
     return ApiResponse.error(msg="服务器内部错误", data=None)
 
 

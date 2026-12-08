@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
@@ -44,35 +45,45 @@ class CustomRedisClient:
         self.password = config.get("password", "")
         self.prefix = config.get("prefix", "")
         self._redis: Any = None
+        self._connect_lock: Optional[asyncio.Lock] = None
+
+    def _get_connect_lock(self) -> asyncio.Lock:
+        if self._connect_lock is None:
+            self._connect_lock = asyncio.Lock()
+        return self._connect_lock
 
     async def connect(self) -> None:
-        """Connect to Redis with short socket timeouts so unreachable instances fail fast."""
+        """Connect to Redis under an async lock so concurrent callers never leak duplicate pools."""
         if self._redis is not None:
             return
 
-        aioredis = _import_aioredis()
-        client = aioredis.Redis(
-            host=self.host,
-            port=self.port,
-            db=self.db,
-            password=self.password if self.password else None,
-            decode_responses=True,
-            encoding="utf-8",
-            socket_connect_timeout=2,
-            socket_timeout=2,
-        )
-        try:
-            await client.ping()
-        except Exception as exc:
-            try:
-                await client.aclose()
-            except Exception:
-                pass
-            logger.error(f"Redis 连接失败: {exc}")
-            raise
+        async with self._get_connect_lock():
+            if self._redis is not None:
+                return
 
-        self._redis = client
-        logger.info(f"Redis 连接成功: {self.host}:{self.port}/{self.db}")
+            aioredis = _import_aioredis()
+            client = aioredis.Redis(
+                host=self.host,
+                port=self.port,
+                db=self.db,
+                password=self.password if self.password else None,
+                decode_responses=True,
+                encoding="utf-8",
+                socket_connect_timeout=2,
+                socket_timeout=2,
+            )
+            try:
+                await client.ping()
+            except Exception as exc:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
+                logger.error(f"Redis 连接失败: {exc}")
+                raise
+
+            self._redis = client
+            logger.info(f"Redis 连接成功: {self.host}:{self.port}/{self.db}")
 
     async def close(self) -> None:
         """Close the underlying Redis connection pool."""
@@ -381,14 +392,20 @@ class CustomRedisClient:
             await self.connect()
 
         try:
-            matched = await self._redis.keys(self._get_key(pattern))
+            full_pattern = self._get_key(pattern)
+            matched: list[str] = []
+            if hasattr(self._redis, "scan_iter"):
+                async for key in self._redis.scan_iter(match=full_pattern, count=200):
+                    matched.append(key)
+            else:
+                matched = list(await self._redis.keys(full_pattern))
             prefix = self._normalized_prefix()
             if prefix:
                 prefix_with_sep = f"{prefix}:"
                 return [k[len(prefix_with_sep) :] if k.startswith(prefix_with_sep) else k for k in matched]
             return matched
         except Exception as exc:
-            logger.error(f"Redis KEYS 操作失败: pattern={pattern}, error={exc}")
+            logger.error(f"Redis SCAN/KEYS 操作失败: pattern={pattern}, error={exc}")
             return []
 
     async def flushdb(self) -> bool:

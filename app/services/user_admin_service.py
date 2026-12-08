@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 
+from tortoise import Tortoise
+from tortoise.exceptions import IntegrityError
 from tortoise.expressions import Q
 
+from app.core.exceptions import RecordNotFoundError, ValidationError
 from app.core.transactions import managed_transaction
-from app.core.exceptions import AuthenticationError, ValidationError
 from app.core.user_cache import invalidate_user_cache
 from app.models import User
 from app.repositories import role_repository, user_repository
@@ -108,7 +110,7 @@ class UserAdminService:
     async def get_user_detail(self, user_id: int) -> dict:
         user_obj = await user_repository.get(user_id)
         if not user_obj:
-            raise AuthenticationError("用户不存在")
+            raise RecordNotFoundError("用户不存在")
 
         return await user_obj.to_dict(m2m=True, exclude_fields=USER_RESPONSE_EXCLUDED_FIELDS)
 
@@ -140,16 +142,23 @@ class UserAdminService:
             role_ids=role_ids,
         )
 
-        async with managed_transaction():
-            payload["password"] = get_password_hash(user_in.password)
-            new_user = await user_repository.create(payload)
-            if role_ids:
-                await user_repository.assign_roles(new_user, role_ids)
+        payload["password"] = await asyncio.to_thread(get_password_hash, user_in.password)
+        try:
+            async with managed_transaction():
+                new_user = await user_repository.create(payload)
+                if role_ids:
+                    await user_repository.assign_roles(new_user, role_ids)
+        except IntegrityError as exc:
+            if await user_repository.get_by_username(user_in.username):
+                raise ValidationError("该用户名已被使用") from exc
+            if user_in.email and await user_repository.get_by_email(user_in.email):
+                raise ValidationError("该邮箱地址已被使用") from exc
+            raise ValidationError("创建用户失败，存在冲突记录") from exc
 
     async def update_user(self, user_in: UserUpdate, *, actor: User) -> None:
         existing_user = await user_repository.get(user_in.id)
         if not existing_user:
-            raise AuthenticationError("用户不存在")
+            raise RecordNotFoundError("用户不存在")
 
         if user_in.email:
             email_user = await user_repository.get_by_email(user_in.email)
@@ -165,24 +174,48 @@ class UserAdminService:
         if actor.id == user_in.id and update_data.get("is_active") is False:
             raise ValidationError("不能禁用自己的账户")
 
+        next_is_superuser = bool(update_data.get("is_superuser", existing_user.is_superuser))
+        next_is_active = bool(update_data.get("is_active", existing_user.is_active))
+
         await admin_permission_service.ensure_can_update_user(
             actor=actor,
             target=existing_user,
-            next_is_superuser=bool(update_data.get("is_superuser", existing_user.is_superuser)),
+            next_is_superuser=next_is_superuser,
             role_ids=user_in.role_ids,
         )
-        if update_data.get("password"):
+        # Reject any password key in UserUpdate (including "" or None) so it can never wipe passwords.
+        if "password" in update_data:
             raise ValidationError("请使用重置密码接口修改用户密码")
 
-        async with managed_transaction():
-            user = existing_user
-            if update_data:
-                user = await user_repository.update(user_in.id, update_data)
-                if not user:
-                    raise AuthenticationError("用户更新失败")
+        loses_active_superuser = (
+            existing_user.is_superuser
+            and existing_user.is_active
+            and (not next_is_superuser or not next_is_active)
+        )
+        should_invalidate_sessions = (
+            (existing_user.is_active and not next_is_active)
+            or (existing_user.is_superuser and not next_is_superuser)
+        )
 
-            if user_in.role_ids is not None:
-                await user_repository.assign_roles(user, user_in.role_ids)
+        try:
+            async with managed_transaction():
+                if loses_active_superuser and getattr(Tortoise, "_inited", False):
+                    if await user_repository.count_active_superusers() <= 1:
+                        raise ValidationError("不能降级或禁用最后一个活跃的超级管理员账户")
+
+                user = existing_user
+                if update_data:
+                    user = await user_repository.update(user_in.id, update_data)
+                    if not user:
+                        raise RecordNotFoundError("用户不存在或更新失败")
+
+                if user_in.role_ids is not None:
+                    await user_repository.assign_roles(user, user_in.role_ids)
+
+                if should_invalidate_sessions:
+                    await user_repository.invalidate_sessions(user_in.id)
+        except IntegrityError as exc:
+            raise ValidationError("用户名或邮箱已被其他用户使用") from exc
 
         await invalidate_user_cache(user_in.id)
 
@@ -192,16 +225,17 @@ class UserAdminService:
 
         user_to_delete = await user_repository.get(user_id)
         if not user_to_delete:
-            raise AuthenticationError("要删除的用户不存在")
+            raise RecordNotFoundError("要删除的用户不存在")
 
         await admin_permission_service.ensure_can_manage_user(actor=actor, target=user_to_delete, action="删除")
 
-        if user_to_delete.is_superuser:
-            superuser_count = await user_repository.count_superusers()
-            if superuser_count <= 1:
-                raise ValidationError("不能删除最后一个超级管理员账户")
-
         async with managed_transaction():
+            if user_to_delete.is_superuser:
+                active_superusers = await user_repository.count_active_superusers()
+                if user_to_delete.is_active and active_superusers <= 1:
+                    raise ValidationError("不能删除最后一个活跃的超级管理员账户")
+                if await user_repository.count_superusers() <= 1:
+                    raise ValidationError("不能删除最后一个超级管理员账户")
             await user_repository.remove(user_id)
 
         await invalidate_user_cache(user_id)
@@ -209,23 +243,27 @@ class UserAdminService:
     async def reset_user_password(self, payload: ResetPasswordRequest, *, actor: User) -> None:
         user_obj = await user_repository.get(payload.user_id)
         if not user_obj:
-            raise AuthenticationError("用户不存在")
+            raise RecordNotFoundError("用户不存在")
         if user_obj.is_superuser and actor.id != payload.user_id:
             raise ValidationError("不允许重置其他超级管理员密码")
         if actor.id != payload.user_id:
             await admin_permission_service.ensure_can_manage_user(actor=actor, target=user_obj, action="重置密码")
-        if verify_password(payload.new_password, user_obj.password):
+        if user_obj.password and await asyncio.to_thread(verify_password, payload.new_password, user_obj.password):
             raise ValidationError("新密码不能与当前密码相同")
 
         is_valid, message = validate_password_strength(payload.new_password)
         if not is_valid:
             raise ValidationError(f"密码强度不足: {message}")
 
+        new_hash = await asyncio.to_thread(get_password_hash, payload.new_password)
         async with managed_transaction():
-            user_obj.password = get_password_hash(payload.new_password)
+            user_obj.password = new_hash
             user_obj.session_version += 1
             user_obj.refresh_token_jti = None
-            await user_obj.save()
+            if isinstance(user_obj, User):
+                await user_obj.save(update_fields=["password", "session_version", "refresh_token_jti", "updated_at"])
+            else:
+                await user_obj.save()
 
         await invalidate_user_cache(payload.user_id)
 

@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     HOST: str = Field(default="0.0.0.0", description="服务监听地址")
     PORT: int = Field(default=9999, description="服务监听端口")
     SERVER_RELOAD: Optional[bool] = Field(default=None, description="是否启用服务热重载")
+    SERVER_WORKERS: Optional[int] = Field(default=None, description="服务工作进程数（留空按平台与数据库自动推导）")
 
     # Runtime-managed UI settings. These are intentionally not loaded from environment variables.
     _login_page_image_url: str = PrivateAttr(default="")
@@ -53,7 +54,7 @@ class Settings(BaseSettings):
     _login_page_image_position_y: float = PrivateAttr(default=50.0)
 
     # CORS settings.
-    CORS_ORIGINS: List[str] = Field(default=["*"], description="CORS 允许的来源")
+    CORS_ORIGINS: List[str] = Field(default_factory=list, description="CORS 允许的来源")
     CORS_ALLOW_CREDENTIALS: bool = Field(default=True, description="CORS 允许凭证")
     CORS_ALLOW_METHODS: List[str] = Field(default=["*"], description="CORS 允许的方法")
     CORS_ALLOW_HEADERS: List[str] = Field(default=["*"], description="CORS 允许的头部")
@@ -86,6 +87,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = Field(default=True, description="是否启用请求频率限制")
     RATE_LIMIT_MAX_REQUESTS: int = Field(default=60, description="时间窗口内最大请求数")
     RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, description="时间窗口大小（秒）")
+    AUTH_RATE_LIMIT_MAX_REQUESTS: int = Field(default=15, ge=1, le=1000, description="认证接口时间窗口内最大请求数")
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1, le=86400, description="认证接口限流时间窗口（秒）")
 
     # Registration settings.
     REGISTRATION_ENABLED: bool = Field(default=False, description="是否开放用户自主注册")
@@ -149,6 +152,7 @@ class Settings(BaseSettings):
     @field_validator(
         "APP_ENV",
         "SERVER_RELOAD",
+        "SERVER_WORKERS",
         "REFRESH_TOKEN_COOKIE_SECURE",
         mode="before",
     )
@@ -176,9 +180,17 @@ class Settings(BaseSettings):
             "",
             "3488a63e1765035d386f05409663f55c83bfae3b3c61a932744b20ad14244dcf",
             "your_production_secret_key",
+            "replace_with_a_random_64_char_secret_key_before_startup",
+            "replace_with_a_secure_random_64_char_secret_key",
         }
 
-        if self.SECRET_KEY in insecure_secret_keys:
+        lowered_secret = self.SECRET_KEY.strip().lower()
+        is_placeholder_secret = (
+            self.SECRET_KEY in insecure_secret_keys
+            or lowered_secret.startswith("replace_with_")
+            or lowered_secret.startswith("change_me")
+        )
+        if is_placeholder_secret:
             if self.is_development:
                 self.SECRET_KEY = secrets.token_hex(32)
             else:
@@ -190,13 +202,25 @@ class Settings(BaseSettings):
         if self.is_production and self.DEBUG:
             raise ValueError("生产环境必须关闭 DEBUG")
 
-        if self.JWT_ALGORITHM.lower() == "none":
-            raise ValueError("JWT_ALGORITHM 不能为 none")
+        allowed_jwt_algorithms = {"HS256", "HS384", "HS512"}
+        if self.JWT_ALGORITHM not in allowed_jwt_algorithms:
+            raise ValueError(f"JWT_ALGORITHM 仅支持对称算法: {', '.join(sorted(allowed_jwt_algorithms))}")
 
         allowed_same_site_values = {"lax", "strict", "none"}
         if self.REFRESH_TOKEN_COOKIE_SAMESITE.lower() not in allowed_same_site_values:
             raise ValueError("REFRESH_TOKEN_COOKIE_SAMESITE 必须为 lax、strict 或 none")
         self.REFRESH_TOKEN_COOKIE_SAMESITE = self.REFRESH_TOKEN_COOKIE_SAMESITE.lower()
+
+        if self.REFRESH_TOKEN_COOKIE_SAMESITE == "none" and not self.refresh_token_cookie_secure:
+            raise ValueError("REFRESH_TOKEN_COOKIE_SAMESITE=none 时必须启用 REFRESH_TOKEN_COOKIE_SECURE=true")
+
+        normalized_origins = [origin.strip() for origin in self.CORS_ORIGINS if origin and origin.strip()]
+        self.CORS_ORIGINS = normalized_origins
+        if self.CORS_ALLOW_CREDENTIALS and "*" in self.CORS_ORIGINS:
+            raise ValueError("CORS_ALLOW_CREDENTIALS=True 时禁止将 CORS_ORIGINS 配置为 '*'")
+
+        if self.SERVER_WORKERS is not None and self.SERVER_WORKERS < 1:
+            raise ValueError("SERVER_WORKERS 必须为大于等于 1 的整数")
 
         if self.TRUST_PROXY_HEADERS and not self.trusted_proxy_ips:
             raise ValueError("启用 TRUST_PROXY_HEADERS 时必须显式配置 TRUSTED_PROXY_IPS")
@@ -206,6 +230,9 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_database_settings(self) -> "Settings":
         """Validate database dialect constraints."""
+        allowed_db_connections = {"sqlite", "mysql", "postgres"}
+        if self.DB_CONNECTION not in allowed_db_connections:
+            raise ValueError(f"DB_CONNECTION 仅支持 sqlite、mysql 或 postgres（当前: {self.DB_CONNECTION}）")
         if self.DB_CONNECTION == "mysql" and self.DB_CHARSET != "utf8mb4":
             raise ValueError(f"DB_CONNECTION=mysql 时 DB_CHARSET 必须为 utf8mb4（当前: {self.DB_CHARSET}）")
         return self
@@ -320,27 +347,15 @@ class Settings(BaseSettings):
     @computed_field
     @property
     def tortoise_orm(self) -> dict:
-        """Build the Tortoise ORM configuration dynamically."""
-        base_config = {
-            "connections": {
-                "sqlite": {
-                    "engine": "tortoise.backends.sqlite",
-                    "credentials": {"file_path": str(self.BASE_DIR / self.DB_FILE)},
-                },
-            },
-            "apps": {
-                "models": {
-                    "models": ["app.models", "aerich.models"],
-                    "default_connection": self.DB_CONNECTION,
-                },
-            },
-            "use_tz": False,
-            "timezone": "Asia/Shanghai",
-        }
-
-        # Add the matching database configuration for the selected connection type.
-        if self.DB_CONNECTION == "mysql":
-            base_config["connections"]["mysql"] = {
+        """Build the Tortoise ORM configuration dynamically for the active database dialect only."""
+        connections: dict = {}
+        if self.DB_CONNECTION == "sqlite":
+            connections["sqlite"] = {
+                "engine": "tortoise.backends.sqlite",
+                "credentials": {"file_path": str(self.BASE_DIR / self.DB_FILE)},
+            }
+        elif self.DB_CONNECTION == "mysql":
+            connections["mysql"] = {
                 "engine": "tortoise.backends.mysql",
                 "credentials": {
                     "host": self.DB_HOST,
@@ -352,7 +367,7 @@ class Settings(BaseSettings):
                 },
             }
         elif self.DB_CONNECTION == "postgres":
-            base_config["connections"]["postgres"] = {
+            connections["postgres"] = {
                 "engine": "tortoise.backends.asyncpg",
                 "credentials": {
                     "host": self.DB_HOST,
@@ -364,7 +379,17 @@ class Settings(BaseSettings):
                 },
             }
 
-        return base_config
+        return {
+            "connections": connections,
+            "apps": {
+                "models": {
+                    "models": ["app.models", "aerich.models"],
+                    "default_connection": self.DB_CONNECTION,
+                },
+            },
+            "use_tz": False,
+            "timezone": "Asia/Shanghai",
+        }
 
     def model_post_init(self, __context) -> None:
         """Post-initialization processing for the settings model."""

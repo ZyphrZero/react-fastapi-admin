@@ -3,7 +3,9 @@ import secrets
 from tortoise import fields
 from tortoise.queryset import Q
 
-from .base import BaseModel, TimestampMixin
+from app.utils.datetime_utils import app_today
+
+from .base import AppDatetimeField, BaseModel, TimestampMixin
 from .enums import MethodType
 
 USER_PUBLIC_ID_ALPHABET = "23456789abcdefghijkmnopqrstuvwxyz"
@@ -30,7 +32,7 @@ class User(BaseModel, TimestampMixin):
     password = fields.CharField(max_length=128, null=True, description="密码")
     is_active = fields.BooleanField(default=True, description="是否激活", db_index=True)
     is_superuser = fields.BooleanField(default=False, description="是否为超级管理员", db_index=True)
-    last_login = fields.DatetimeField(null=True, description="最后登录时间", db_index=True)
+    last_login = AppDatetimeField(null=True, description="最后登录时间", db_index=True)
     session_version = fields.IntField(default=0, description="会话版本", db_index=True)
     refresh_token_jti = fields.CharField(max_length=32, null=True, description="当前刷新令牌标识", db_index=True)
     roles = fields.ManyToManyField("models.Role", related_name="user_roles", through="sys_user_role")
@@ -58,6 +60,7 @@ class Api(BaseModel, TimestampMixin):
 
     class Meta:
         table = "sys_api"
+        unique_together = (("method", "path"),)
 
 
 class RateLimitBucket(BaseModel, TimestampMixin):
@@ -88,7 +91,7 @@ class AuditLog(BaseModel, TimestampMixin):
     response_headers = fields.JSONField(null=True, description="关键响应头快照")
     error_msg = fields.CharField(max_length=500, default="", description="业务错误或异常诊断摘要")
     ip_address = fields.CharField(max_length=64, default="", description="IP地址", db_index=True)
-    user_agent = fields.CharField(max_length=512, default="", description="用户代理", db_index=True)
+    user_agent = fields.CharField(max_length=512, default="", description="用户代理")
     operation_type = fields.CharField(max_length=32, default="", description="操作类型", db_index=True)
     log_level = fields.CharField(max_length=16, default="info", description="日志级别", db_index=True)
     is_deleted = fields.BooleanField(default=False, description="是否已删除", db_index=True)
@@ -97,6 +100,8 @@ class AuditLog(BaseModel, TimestampMixin):
         table = "sys_audit_log"
         indexes = [
             # Create compound indexes to improve query performance.
+            ("is_deleted", "created_at", "id"),
+            ("user_id", "is_deleted", "created_at"),
             ("created_at", "username"),
             ("created_at", "module"),
             ("created_at", "status"),
@@ -150,7 +155,7 @@ class AuditLog(BaseModel, TimestampMixin):
         """Return log statistics for the most recent `n` days in a single query."""
         import datetime
 
-        today = datetime.date.today()
+        today = app_today()
         start_date = today - datetime.timedelta(days=days - 1)
         start_dt = datetime.datetime.combine(start_date, datetime.time.min)
         end_dt = datetime.datetime.combine(today + datetime.timedelta(days=1), datetime.time.min)

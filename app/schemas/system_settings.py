@@ -1,10 +1,40 @@
 from __future__ import annotations
 
 from enum import Enum
+import re
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.settings import settings
+
+_SAFE_RELATIVE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_UNSAFE_URL_CHARS_RE = re.compile(r'[\s"\'()\\<>]')
+
+
+def _validate_safe_relative_dir(value: str, *, default: str, field_label: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        return default
+    if "\\" in cleaned or ":" in cleaned:
+        raise ValueError(f"{field_label}仅允许相对路径且不能包含反斜杠或盘符")
+    normalized = cleaned.strip("/")
+    if not normalized:
+        return default
+    parts = [part for part in normalized.split("/") if part]
+    if not parts or any(part in {".", ".."} or not _SAFE_RELATIVE_SEGMENT_RE.match(part) for part in parts):
+        raise ValueError(f"{field_label}包含非法路径片段")
+    return "/".join(parts)
+
+
+def _validate_image_url(value: str) -> str:
+    if not value:
+        return ""
+    if _UNSAFE_URL_CHARS_RE.search(value):
+        raise ValueError("图片地址包含非法字符")
+    lowered = value.lower()
+    if lowered.startswith(("/static/", "https://", "http://")):
+        return value
+    raise ValueError("图片地址仅支持 /static/ 相对路径或 http(s):// 链接")
 
 
 class StorageProvider(str, Enum):
@@ -61,8 +91,7 @@ class StorageSettingsUpdate(BaseModel):
     @field_validator("local_upload_dir", "oss_upload_dir")
     @classmethod
     def normalize_upload_dir(cls, value: str) -> str:
-        normalized = value.strip().strip("/")
-        return normalized or "uploads"
+        return _validate_safe_relative_dir(value, default="uploads", field_label="上传目录")
 
     @model_validator(mode="after")
     def validate_oss_required_fields(self) -> "StorageSettingsUpdate":
@@ -71,7 +100,6 @@ class StorageSettingsUpdate(BaseModel):
 
         required_fields = {
             "oss_access_key_id": "AccessKey ID",
-            "oss_access_key_secret": "AccessKey Secret",
             "oss_bucket_name": "Bucket 名称",
             "oss_endpoint": "Endpoint",
         }
@@ -84,6 +112,7 @@ class StorageSettingsUpdate(BaseModel):
 
 class StorageSettingsDetail(StorageSettingsUpdate):
     local_url_prefix: str = Field(..., description="本地存储访问前缀")
+    oss_access_key_secret_configured: bool = Field(default=False, description="是否已配置 OSS AccessKey Secret")
 
 
 class ApplicationSettingsUpdate(BaseModel):
@@ -113,6 +142,11 @@ class ApplicationSettingsUpdate(BaseModel):
             return ""
         text = str(value).strip()
         return text
+
+    @field_validator("login_page_image_url")
+    @classmethod
+    def validate_login_page_image_url(cls, value: str) -> str:
+        return _validate_image_url(value)
 
     @model_validator(mode="after")
     def validate_application_settings(self) -> "ApplicationSettingsUpdate":
@@ -184,8 +218,7 @@ class LoggingSettingsUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_logging_settings(self) -> "LoggingSettingsUpdate":
-        if not self.logs_root:
-            self.logs_root = "app/logs"
+        self.logs_root = _validate_safe_relative_dir(self.logs_root, default="app/logs", field_label="日志目录")
         if not self.log_rotation:
             self.log_rotation = "1 day"
         if not self.log_max_file_size:
@@ -194,4 +227,4 @@ class LoggingSettingsUpdate(BaseModel):
 
 
 class LoggingSettingsDetail(LoggingSettingsUpdate):
-    access_log_requires_restart: bool = Field(default=True, description="访问日志开关变更是否需要重启")
+    access_log_requires_restart: bool = Field(default=False, description="访问日志开关变更是否需要重启")

@@ -185,13 +185,13 @@ class AuthControlSecurityTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["aud"], JWT_TOKEN_AUDIENCE)
         self.assertEqual(payload["iss"], JWT_TOKEN_ISSUER)
 
-    async def test_initialize_clears_rate_limit_buckets(self) -> None:
+    async def test_initialize_preserves_rate_limit_buckets(self) -> None:
         bucket_queryset = SimpleNamespace(delete=AsyncMock())
 
         with patch("app.core.dependency.RateLimitBucket.all", return_value=bucket_queryset):
             await AuthControl.initialize()
 
-        bucket_queryset.delete.assert_awaited_once()
+        bucket_queryset.delete.assert_not_awaited()
 
     async def test_dev_token_is_not_accepted(self) -> None:
         request = make_request()

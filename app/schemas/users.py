@@ -1,7 +1,10 @@
 from datetime import datetime
+import re
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+_UNSAFE_AVATAR_URL_CHARS = re.compile(r'[\s"\'()\\<>]')
 
 
 class BaseUser(BaseModel):
@@ -35,42 +38,71 @@ class UserOut(BaseModel):
 
 class UserCreate(BaseModel):
     email: Optional[EmailStr] = Field(None, description="邮箱")
-    username: str = Field(description="用户名")
-    nickname: Optional[str] = Field(None, description="昵称")
-    phone: Optional[str] = Field(None, description="手机号")
-    password: str = Field(description="密码")
-    is_active: Optional[bool] = True
-    is_superuser: Optional[bool] = False
+    username: str = Field(..., min_length=1, max_length=20, description="用户名")
+    nickname: Optional[str] = Field(None, max_length=30, description="昵称")
+    phone: Optional[str] = Field(None, max_length=20, description="手机号")
+    password: str = Field(..., min_length=1, description="密码")
+    is_active: bool = True
+    is_superuser: bool = False
     role_ids: Optional[List[int]] = Field(default_factory=list)
 
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("用户名不能为空")
+        if len(cleaned) > 20:
+            raise ValueError("用户名长度不能超过 20 个字符")
+        return cleaned
+
+    @field_validator("nickname", "phone", mode="before")
+    @classmethod
+    def normalize_optional_strings(cls, value: object) -> object:
+        if isinstance(value, str):
+            trimmed = value.strip()
+            return trimmed or None
+        return value
+
     def create_dict(self):
-        """Return a payload for database creation, excluding `role_ids` and normalizing empty fields."""
+        """Return a payload for database creation, excluding `role_ids` and normalizing empty optional fields."""
         data = self.model_dump(exclude_unset=True, exclude={"role_ids"})
-        # Convert empty strings to None to avoid database-constraint errors.
-        for key, value in data.items():
-            if isinstance(value, str) and value.strip() == "":
+        for key in ("nickname", "phone", "email"):
+            if key in data and isinstance(data[key], str) and data[key].strip() == "":
                 data[key] = None
         return data
 
 
 class UserUpdate(BaseModel):
     id: int
-    username: Optional[str] = Field(None, description="用户名")
+    username: Optional[str] = Field(None, min_length=1, max_length=20, description="用户名")
     email: Optional[EmailStr] = Field(None, description="邮箱")
-    nickname: Optional[str] = Field(None, description="昵称")
-    phone: Optional[str] = Field(None, description="手机号")
+    nickname: Optional[str] = Field(None, max_length=30, description="昵称")
+    phone: Optional[str] = Field(None, max_length=20, description="手机号")
     password: Optional[str] = Field(None, description="密码")
     is_active: Optional[bool] = Field(None, description="是否激活")
     is_superuser: Optional[bool] = Field(None, description="是否是超级管理员")
     role_ids: Optional[List[int]] = Field(None, description="角色ids")
 
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("用户名不能为空")
+        return cleaned
+
     def update_dict(self):
-        """Return a payload for database updates, excluding `role_ids` and empty fields."""
+        """Return a payload for database updates, excluding `role_ids` and guarding non-nullable fields."""
         data = self.model_dump(exclude_unset=True, exclude={"id", "role_ids"})
-        # Convert empty strings to None to avoid database-constraint errors.
-        for key, value in data.items():
-            if isinstance(value, str) and value.strip() == "":
+        for key in ("nickname", "phone", "email"):
+            if key in data and isinstance(data[key], str) and data[key].strip() == "":
                 data[key] = None
+        for non_nullable_key in ("username", "is_active", "is_superuser"):
+            if non_nullable_key in data and data[non_nullable_key] is None:
+                data.pop(non_nullable_key)
         return data
 
 
@@ -105,6 +137,21 @@ class ProfileUpdate(BaseModel):
     avatar: Optional[str] = Field(None, max_length=500, description="头像地址")
     email: Optional[EmailStr] = Field(None, description="邮箱")
     phone: Optional[str] = Field(None, max_length=11, description="手机号码")
+
+    @field_validator("avatar")
+    @classmethod
+    def validate_avatar(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        if _UNSAFE_AVATAR_URL_CHARS.search(cleaned):
+            raise ValueError("头像地址包含非法字符")
+        lowered = cleaned.lower()
+        if lowered.startswith(("/static/", "https://", "http://")):
+            return cleaned
+        raise ValueError("头像地址仅支持 /static/ 相对路径或 http(s):// 链接")
 
     @field_validator("phone")
     @classmethod

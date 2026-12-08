@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from typing import TypedDict
 
 from tortoise.expressions import Q
+from tortoise.functions import Count
 
 from app.models.admin import Role, User
 from app.repositories.base import BaseRepository
@@ -36,14 +37,27 @@ class RoleRepository(BaseRepository[Role, RoleCreate, RoleUpdate]):
     async def list_roles(self, *, page: int, page_size: int, search: Q) -> tuple[int, list[dict]]:
         total, role_objects = await self.list(page=page, page_size=page_size, search=search, order=["id"])
         role_data = await asyncio.gather(*(role.to_dict() for role in role_objects))
-        user_counts = await asyncio.gather(*(User.filter(roles=role.id).count() for role in role_objects))
+        role_ids = [role.id for role in role_objects]
 
-        for item, user_count in zip(role_data, user_counts):
-            item["user_count"] = user_count
+        count_map: dict[int, int] = {}
+        if role_ids:
+            count_rows = (
+                await self.model.filter(id__in=role_ids)
+                .annotate(user_count=Count("user_roles__id"))
+                .group_by("id")
+                .values("id", "user_count")
+            )
+            count_map = {int(row["id"]): int(row["user_count"] or 0) for row in count_rows}
+
+        for item in role_data:
+            item["user_count"] = count_map.get(int(item["id"]), 0)
             item["menu_count"] = len(item.get("menu_paths") or [])
             item["api_count"] = len(item.get("api_ids") or [])
 
         return total, role_data
+
+    async def count_users_for_role(self, role_id: int) -> int:
+        return await User.filter(roles__id=role_id).distinct().count()
 
     async def list_permissions_for_user(self, user_id: int) -> PermissionBundle:
         permission_rows = await self.model.filter(user_roles__id=user_id).all().values("menu_paths", "api_ids")
