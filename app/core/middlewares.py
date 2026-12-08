@@ -1,4 +1,3 @@
-import json
 import re
 import uuid
 from datetime import datetime
@@ -7,9 +6,11 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
+import orjson
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.ctx import CTX_REQUEST_ID
 from app.models.admin import AuditLog
@@ -48,16 +49,25 @@ class BackGroundTaskMiddleware(SimpleBaseMiddleware):
         await BgTasks.execute_tasks()
 
 
-class DatabaseContextMiddleware(BaseHTTPMiddleware):
-    """Ensure requests run after the database runtime has been initialized."""
+class DatabaseContextMiddleware:
+    """Pure ASGI middleware that binds `TortoiseContext` for each HTTP request."""
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        db_runtime = getattr(request.app.state, "db_runtime", None)
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        app_obj = scope.get("app")
+        db_runtime = getattr(getattr(app_obj, "state", None), "db_runtime", None)
         if db_runtime is None:
-            return await call_next(request)
+            await self.app(scope, receive, send)
+            return
 
         async with db_runtime.activate():
-            return await call_next(request)
+            await self.app(scope, receive, send)
 
 
 class HttpAuditLogMiddleware(BaseHTTPMiddleware):
@@ -116,9 +126,8 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
 
                     # Handle each content type separately.
                     if "application/json" in content_type:
-                        body_str = body_bytes.decode("utf-8", errors="replace")
                         try:
-                            body = json.loads(body_str)
+                            body = orjson.loads(body_bytes)
                             if isinstance(body, dict):
                                 for k, v in body.items():
                                     if hasattr(v, "filename"):  # File upload payload.
@@ -129,8 +138,8 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
                                         args[k] = v
                             else:
                                 args["body"] = body
-                        except json.JSONDecodeError:
-                            args["raw_body"] = body_str[:1000]
+                        except (orjson.JSONDecodeError, ValueError):
+                            args["raw_body"] = body_bytes.decode("utf-8", errors="replace")[:1000]
                     elif "application/x-www-form-urlencoded" in content_type or "multipart/form-data" in content_type:
                         try:
                             # For file uploads, record only file metadata instead of the whole file object.
@@ -214,14 +223,14 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
             try:
                 # Parse small strings inline without extra async overhead.
                 if len(v) < 10000:  # Handle payloads smaller than 10 KB inline.
-                    return json.loads(v)
+                    return orjson.loads(v)
 
                 # Parse large strings in a worker thread.
                 import asyncio
 
-                result = await asyncio.to_thread(json.loads, v)
+                result = await asyncio.to_thread(orjson.loads, v)
                 return result
-            except (ValueError, TypeError, json.JSONDecodeError):
+            except (orjson.JSONDecodeError, ValueError, TypeError):
                 # If parsing fails, return a truncated raw preview.
                 preview = str(v)[:100] + ("..." if len(str(v)) > 100 else "")
                 return {"raw_content": preview}
@@ -374,16 +383,33 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
-class RequestIdMiddleware(BaseHTTPMiddleware):
-    """Propagate a sanitized X-Request-Id via contextvars and echo it on responses."""
+class RequestIdMiddleware:
+    """Pure ASGI middleware propagating a sanitized X-Request-Id via contextvars and echoing it on responses."""
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        incoming = (request.headers.get("X-Request-Id") or "").strip()
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        incoming = ""
+        for header_name, header_value in scope.get("headers") or ():
+            if header_name.lower() == b"x-request-id":
+                incoming = header_value.decode("latin-1").strip()
+                break
+
         request_id = incoming if _REQUEST_ID_PATTERN.match(incoming) else uuid.uuid4().hex[:16]
         token = CTX_REQUEST_ID.set(request_id)
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-Id"] = request_id
+            await send(message)
+
         try:
-            response = await call_next(request)
+            await self.app(scope, receive, send_wrapper)
         finally:
             CTX_REQUEST_ID.reset(token)
-        response.headers["X-Request-Id"] = request_id
-        return response

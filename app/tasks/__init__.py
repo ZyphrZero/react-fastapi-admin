@@ -1,1 +1,1 @@
-"""Celery task modules registered in app.tasks.celery_config."""
+"""TaskIQ native-async task modules registered in app.tasks.taskiq_config."""

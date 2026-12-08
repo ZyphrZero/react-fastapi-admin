@@ -100,7 +100,7 @@ class BootstrapDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
             command = MagicMock()
             command.init = AsyncMock()
             command.upgrade = AsyncMock(side_effect=RuntimeError("upgrade failed"))
-            command.close = AsyncMock()
+            command.aclose = AsyncMock()
 
             with (
                 patch.object(bootstrap.settings, "BASE_DIR", Path(tmpdir)),
@@ -110,7 +110,7 @@ class BootstrapDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                     await bootstrap.bootstrap_database()
 
             command.init.assert_awaited_once()
-            command.close.assert_awaited_once()
+            command.aclose.assert_awaited_once()
 
 
 if __name__ == "__main__":

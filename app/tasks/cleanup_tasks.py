@@ -1,10 +1,9 @@
-"""Periodic task for pruning expired temporary objects from MinIO."""
+"""Periodic native-async TaskIQ task for pruning expired temporary objects from MinIO."""
 
 from datetime import datetime, timedelta, timezone
 
-from app.celery.celery_app import celery_app
 from app.settings import settings
-from app.utils.celery_task_utils import run_async_task
+from app.taskiq.broker import broker
 from app.utils.log_control import logger
 from app.utils.minio_utils import StorageBucket, get_storage
 
@@ -30,7 +29,10 @@ async def _cleanup_tmp_objects_async() -> int:
     return removed
 
 
-@celery_app.task(name="app.tasks.cleanup_tasks.cleanup_tmp_objects")
-def cleanup_tmp_objects() -> int:
-    """Daily Celery beat task that cleans up expired objects in the tmp bucket."""
-    return run_async_task(_cleanup_tmp_objects_async())
+@broker.task(
+    task_name="app.tasks.cleanup_tasks.cleanup_tmp_objects",
+    schedule=[{"cron": "30 3 * * *", "cron_offset": "Asia/Shanghai"}],
+)
+async def cleanup_tmp_objects() -> int:
+    """Daily TaskIQ scheduled task that cleans up expired objects in the tmp bucket."""
+    return await _cleanup_tmp_objects_async()

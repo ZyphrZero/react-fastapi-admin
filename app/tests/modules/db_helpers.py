@@ -3,7 +3,7 @@ import sys
 
 from tortoise import Tortoise
 from tortoise.backends.base.executor import EXECUTOR_CACHE
-from tortoise.connection import connections
+from tortoise.context import _current_context, get_current_context
 
 from app.settings import settings
 
@@ -11,12 +11,14 @@ MODEL_MODULES = ["app.models"]
 
 
 async def reset_tortoise() -> None:
-    """Reset Tortoise global state, executor SQL cache, and connection config."""
-    if Tortoise._inited:
-        await Tortoise.close_connections()
-        Tortoise._inited = False
+    """Reset Tortoise context state and executor SQL cache."""
+    ctx = get_current_context()
+    if ctx is not None:
+        await ctx.close_connections()
+        ctx._apps = None
+        ctx._inited = False
+        _current_context.set(None)
     EXECUTOR_CACHE.clear()
-    connections._db_config = None
 
 
 async def init_sqlite_memory() -> None:

@@ -26,7 +26,7 @@ class TestLifespanDegradedStart:
 
             monkeypatch.setattr(application_module, "get_storage", lambda: _FakeUnreachableStorage())
             monkeypatch.setattr(system_setting_service_module, "initialize_runtime_settings", _noop_runtime_settings)
-            monkeypatch.setattr(settings, "CELERY_AUTOSTART", False)
+            monkeypatch.setattr(settings, "TASKIQ_AUTOSTART", False)
             monkeypatch.setattr(settings, "MINIO_ENABLED", True)
 
             app = FastAPI()
@@ -43,7 +43,7 @@ class TestLifespanDegradedStart:
                 application_module, "get_storage", lambda: pytest.fail("MINIO_ENABLED=false 不应触碰存储")
             )
             monkeypatch.setattr(system_setting_service_module, "initialize_runtime_settings", _noop_runtime_settings)
-            monkeypatch.setattr(settings, "CELERY_AUTOSTART", False)
+            monkeypatch.setattr(settings, "TASKIQ_AUTOSTART", False)
             monkeypatch.setattr(settings, "MINIO_ENABLED", False)
             monkeypatch.setattr(settings, "MINIO_ENDPOINT", "http://invalid-scheme:9000")
 
@@ -61,7 +61,7 @@ class TestLifespanDegradedStart:
                 raise RuntimeError("runtime settings broken (test)")
 
             monkeypatch.setattr(system_setting_service_module, "initialize_runtime_settings", _boom_runtime_settings)
-            monkeypatch.setattr(settings, "CELERY_AUTOSTART", False)
+            monkeypatch.setattr(settings, "TASKIQ_AUTOSTART", False)
 
             app = FastAPI()
             with pytest.raises(RuntimeError, match="runtime settings broken"):

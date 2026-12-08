@@ -125,11 +125,11 @@ class Settings(BaseSettings):
     # Date and time formatting.
     DATETIME_FORMAT: str = Field(default="%Y-%m-%d %H:%M:%S", description="日期时间格式")
 
-    # Celery settings (disabled by default; install optional extra `celery` when enabling).
-    CELERY_AUTOSTART: bool = Field(default=False, description="是否随后端进程内嵌启动 Celery worker 与 beat")
-    CELERY_WORKER_CONCURRENCY: int = Field(default=4, description="Celery worker 并发数")
-    CELERY_QUEUES: str = Field(default="default", description="启用的 Celery 队列列表（逗号分隔）")
-    CELERY_RESULT_DB: Optional[int] = Field(default=None, description="Celery 结果后端 Redis DB（留空自动推算）")
+    # TaskIQ async task settings (disabled by default; install optional extra `taskiq` when enabling).
+    TASKIQ_AUTOSTART: bool = Field(default=False, description="是否随后端进程内嵌启动 TaskIQ worker 与 scheduler")
+    TASKIQ_WORKERS: int = Field(default=2, description="TaskIQ worker 进程数")
+    TASKIQ_QUEUE_NAME: str = Field(default="default", description="TaskIQ Redis 队列名称")
+    TASKIQ_RESULT_DB: Optional[int] = Field(default=None, description="TaskIQ 结果后端 Redis DB（留空自动推算）")
 
     # MinIO object storage settings (disabled by default; install optional extra `minio` when enabling).
     MINIO_ENABLED: bool = Field(default=False, description="是否启用 MinIO 对象存储")
@@ -370,18 +370,15 @@ class Settings(BaseSettings):
         # Note: the storage directory is created only when it is actually needed, not during startup.
 
     @property
-    def celery_queues(self) -> List[str]:
-        """Parse comma-separated CELERY_QUEUES into a deduplicated list with 'default' fallback."""
-        queues = list(dict.fromkeys(q.strip() for q in self.CELERY_QUEUES.split(",") if q.strip()))
-        if "default" not in queues:
-            queues.insert(0, "default")
-        return queues
+    def taskiq_queue_name(self) -> str:
+        """Return normalized TaskIQ queue name with 'default' fallback."""
+        return self.TASKIQ_QUEUE_NAME.strip() or "default"
 
     @property
-    def celery_result_db(self) -> int:
-        """Return Redis DB index for Celery result backend without overflowing standard 0..15 range."""
-        if self.CELERY_RESULT_DB is not None:
-            return self.CELERY_RESULT_DB
+    def taskiq_result_db(self) -> int:
+        """Return Redis DB index for TaskIQ result backend without overflowing standard 0..15 range."""
+        if self.TASKIQ_RESULT_DB is not None:
+            return self.TASKIQ_RESULT_DB
         return self.REDIS_DB + 1 if self.REDIS_DB < 15 else self.REDIS_DB
 
     @property

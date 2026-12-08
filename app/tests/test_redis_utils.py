@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.utils import celery_task_utils, redis_utils
-from app.utils.redis_utils import CustomRedisClient, get_common_redis_client
+from app.utils import redis_utils
+from app.utils.redis_utils import CustomRedisClient, close_common_redis_client, get_common_redis_client
 
 
 class TestRedisUtilsFixes:
@@ -52,12 +52,12 @@ class TestRedisUtilsFixes:
         finally:
             redis_utils._common_redis_client = None
 
-    def test_celery_task_cleanup_closes_and_resets_global_redis_client(self) -> None:
+    def test_close_common_redis_client_closes_and_resets_global_singleton(self) -> None:
         close_mock = AsyncMock()
         dummy = SimpleNamespace(close=close_mock)
         redis_utils._common_redis_client = dummy
         try:
-            asyncio.run(celery_task_utils._cleanup_redis_connections())
+            asyncio.run(close_common_redis_client())
             close_mock.assert_awaited_once()
             assert redis_utils._common_redis_client is None
         finally:

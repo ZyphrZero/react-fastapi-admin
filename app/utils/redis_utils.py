@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-import json
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
+import orjson
 
 from app.settings import settings
+
+
+def _dumps_cache_value(value: Any) -> str:
+    return orjson.dumps(value, option=orjson.OPT_NON_STR_KEYS).decode("utf-8")
+
+
+def _loads_cache_value(value: Any) -> Any:
+    if not isinstance(value, (str, bytes)):
+        return value
+    try:
+        return orjson.loads(value)
+    except (orjson.JSONDecodeError, ValueError, TypeError):
+        return value
 
 
 def _import_aioredis():
@@ -86,7 +99,7 @@ class CustomRedisClient:
         try:
             full_key = self._get_key(key)
             if serialize and not isinstance(value, (str, bytes)):
-                value = json.dumps(value, ensure_ascii=False)
+                value = _dumps_cache_value(value)
 
             if expire:
                 await self._redis.setex(full_key, expire, value)
@@ -104,7 +117,7 @@ class CustomRedisClient:
         try:
             full_key = self._get_key(key)
             if serialize and not isinstance(value, (str, bytes)):
-                value = json.dumps(value, ensure_ascii=False)
+                value = _dumps_cache_value(value)
 
             if expire:
                 result = await self._redis.set(full_key, value, nx=True, ex=expire)
@@ -135,11 +148,8 @@ class CustomRedisClient:
             value = await self._redis.get(full_key)
             if value is None:
                 return default
-            if deserialize and isinstance(value, (str, bytes)):
-                try:
-                    return json.loads(value)
-                except (json.JSONDecodeError, TypeError):
-                    return value
+            if deserialize:
+                return _loads_cache_value(value)
             return value
         except Exception as exc:
             logger.error(f"Redis GET 操作失败: key={key}, error={exc}")
@@ -229,7 +239,7 @@ class CustomRedisClient:
             if mapping:
                 prepared = (
                     {
-                        k: json.dumps(v, ensure_ascii=False) if not isinstance(v, (str, bytes)) else v
+                        k: _dumps_cache_value(v) if not isinstance(v, (str, bytes)) else v
                         for k, v in mapping.items()
                     }
                     if serialize
@@ -238,7 +248,7 @@ class CustomRedisClient:
                 return await self._redis.hset(full_name, mapping=prepared)
             if key is not None and value is not None:
                 if serialize and not isinstance(value, (str, bytes)):
-                    value = json.dumps(value, ensure_ascii=False)
+                    value = _dumps_cache_value(value)
                 return await self._redis.hset(full_name, key, value)
             raise ValueError("必须提供 key 和 value 或 mapping 参数")
         except Exception as exc:
@@ -253,11 +263,8 @@ class CustomRedisClient:
             value = await self._redis.hget(self._get_key(name), key)
             if value is None:
                 return default
-            if deserialize and isinstance(value, (str, bytes)):
-                try:
-                    return json.loads(value)
-                except (json.JSONDecodeError, TypeError):
-                    return value
+            if deserialize:
+                return _loads_cache_value(value)
             return value
         except Exception as exc:
             logger.error(f"Redis HGET 操作失败: name={name}, key={key}, error={exc}")
@@ -271,13 +278,7 @@ class CustomRedisClient:
             data = await self._redis.hgetall(self._get_key(name))
             if not deserialize:
                 return data
-            result = {}
-            for k, v in data.items():
-                try:
-                    result[k] = json.loads(v)
-                except (json.JSONDecodeError, TypeError):
-                    result[k] = v
-            return result
+            return {k: _loads_cache_value(v) for k, v in data.items()}
         except Exception as exc:
             logger.error(f"Redis HGETALL 操作失败: name={name}, error={exc}")
             return {}
@@ -298,7 +299,7 @@ class CustomRedisClient:
 
         try:
             prepared = (
-                [json.dumps(v, ensure_ascii=False) if not isinstance(v, (str, bytes)) else v for v in values]
+                [_dumps_cache_value(v) if not isinstance(v, (str, bytes)) else v for v in values]
                 if serialize
                 else values
             )
@@ -313,7 +314,7 @@ class CustomRedisClient:
 
         try:
             prepared = (
-                [json.dumps(v, ensure_ascii=False) if not isinstance(v, (str, bytes)) else v for v in values]
+                [_dumps_cache_value(v) if not isinstance(v, (str, bytes)) else v for v in values]
                 if serialize
                 else values
             )
@@ -330,11 +331,8 @@ class CustomRedisClient:
             value = await self._redis.lpop(self._get_key(key))
             if value is None:
                 return None
-            if deserialize and isinstance(value, (str, bytes)):
-                try:
-                    return json.loads(value)
-                except (json.JSONDecodeError, TypeError):
-                    return value
+            if deserialize:
+                return _loads_cache_value(value)
             return value
         except Exception as exc:
             logger.error(f"Redis LPOP 操作失败: key={key}, error={exc}")
@@ -348,11 +346,8 @@ class CustomRedisClient:
             value = await self._redis.rpop(self._get_key(key))
             if value is None:
                 return None
-            if deserialize and isinstance(value, (str, bytes)):
-                try:
-                    return json.loads(value)
-                except (json.JSONDecodeError, TypeError):
-                    return value
+            if deserialize:
+                return _loads_cache_value(value)
             return value
         except Exception as exc:
             logger.error(f"Redis RPOP 操作失败: key={key}, error={exc}")
@@ -366,13 +361,7 @@ class CustomRedisClient:
             values = await self._redis.lrange(self._get_key(key), start, end)
             if not deserialize:
                 return values
-            result = []
-            for v in values:
-                try:
-                    result.append(json.loads(v))
-                except (json.JSONDecodeError, TypeError):
-                    result.append(v)
-            return result
+            return [_loads_cache_value(v) for v in values]
         except Exception as exc:
             logger.error(f"Redis LRANGE 操作失败: key={key}, error={exc}")
             return []

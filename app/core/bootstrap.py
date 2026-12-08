@@ -6,6 +6,7 @@ from pathlib import Path
 
 from aerich import Command
 from tortoise import Tortoise
+from tortoise.context import _current_context, get_current_context
 
 from app.api.catalog import build_api_catalog_route_definitions
 from app.core.navigation import get_default_role_menu_paths
@@ -41,7 +42,12 @@ async def bootstrap_database() -> None:
         else:
             logger.info("Database migrations are already up to date")
     finally:
-        await command.close()
+        await command.aclose()
+        ctx = get_current_context()
+        if ctx is not None:
+            ctx._apps = None
+            ctx._inited = False
+            _current_context.set(None)
 
 
 async def init_superuser() -> User | None:

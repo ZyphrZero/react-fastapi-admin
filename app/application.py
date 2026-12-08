@@ -42,20 +42,20 @@ def get_frontend_dist_path() -> Path:
     return settings.BASE_DIR / "web" / "dist"
 
 
-def _start_embedded_celery() -> None:
-    """Lazily import and start embedded Celery worker and beat."""
-    from app.celery import start_celery_beat, start_celery_worker
+def _start_embedded_taskiq() -> None:
+    """Lazily import and start embedded TaskIQ worker and scheduler."""
+    from app.taskiq import start_taskiq_scheduler, start_taskiq_worker
 
-    start_celery_worker()
-    start_celery_beat()
+    start_taskiq_worker()
+    start_taskiq_scheduler()
 
 
-def _stop_embedded_celery() -> None:
-    """Lazily stop embedded Celery worker and beat; safe to call multiple times."""
-    from app.celery import stop_celery_beat, stop_celery_worker
+def _stop_embedded_taskiq() -> None:
+    """Lazily stop embedded TaskIQ worker and scheduler; safe to call multiple times."""
+    from app.taskiq import stop_taskiq_scheduler, stop_taskiq_worker
 
-    stop_celery_worker()
-    stop_celery_beat()
+    stop_taskiq_worker()
+    stop_taskiq_scheduler()
 
 
 @asynccontextmanager
@@ -76,9 +76,9 @@ async def lifespan(app: FastAPI):
                     logger.info("MinIO buckets ensured")
                 except StorageUnavailableError as exc:
                     logger.warning(f"MinIO buckets ensure failed, starting in degraded mode: {exc}")
-        if settings.CELERY_AUTOSTART:
-            atexit.register(_stop_embedded_celery)
-            _start_embedded_celery()
+        if settings.TASKIQ_AUTOSTART:
+            atexit.register(_stop_embedded_taskiq)
+            _start_embedded_taskiq()
         logger.info("Application startup completed")
     except Exception as exc:
         logger.error(f"Application startup failed: {exc}")
@@ -90,8 +90,8 @@ async def lifespan(app: FastAPI):
         logger.warning("Application execution was cancelled; shutting down...")
     finally:
         logger.info("Shutting down application...")
-        if settings.CELERY_AUTOSTART:
-            _stop_embedded_celery()
+        if settings.TASKIQ_AUTOSTART:
+            _stop_embedded_taskiq()
         db_runtime = getattr(app.state, "db_runtime", None)
         if db_runtime is not None:
             try:

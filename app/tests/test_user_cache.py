@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from app.core import user_cache
 from app.models.admin import User
 from app.schemas.users import ProfileUpdate
-from app.tests.modules.db_helpers import init_sqlite_memory_for_transactions, run_db_scenario
+from app.tests.modules.db_helpers import init_sqlite_memory_for_transactions, reset_tortoise, run_db_scenario
 from app.utils.password import get_password_hash, verify_password
 
 
@@ -86,11 +86,7 @@ class TestUserCacheRoundtrip:
 
     def test_field_names_resolve_without_tortoise_init(self) -> None:
         async def scenario():
-            from tortoise import Tortoise
-
-            if Tortoise._inited:
-                await Tortoise.close_connections()
-                Tortoise._inited = False
+            await reset_tortoise()
             user_cache._field_names_cache = None
 
             fake = _FakeRedis()

@@ -1,24 +1,22 @@
-from typing import Any, Optional, Dict, List, Union
-import json
+from typing import Any, Optional
+
 from fastapi.responses import JSONResponse
-from app.utils.json_encoder import safe_json_dumps
+
+from app.utils.json_encoder import safe_json_dumps_bytes
 
 
 class BaseResponse(JSONResponse):
     """
-    Unified base response class.
+    Unified base response class backed directly by orjson without double-serialization.
     """
 
     def __init__(self, code: int = 200, msg: str = "成功", data: Optional[Any] = None, **kwargs):
         content = {"code": code, "msg": msg, "data": data}
-        # Attach additional fields.
         content.update(kwargs)
+        super().__init__(content=content, status_code=code)
 
-        # Use the safe JSON serializer for complex objects, then parse back into Python data.
-        json_str = safe_json_dumps(content)
-        json_compatible_content = json.loads(json_str)
-
-        super().__init__(content=json_compatible_content, status_code=code)
+    def render(self, content: Any) -> bytes:
+        return safe_json_dumps_bytes(content)
 
 
 class ApiResponse:

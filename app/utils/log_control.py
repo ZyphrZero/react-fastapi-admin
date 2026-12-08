@@ -7,12 +7,13 @@ Provides a unified logging system built on loguru, including logging setup and a
 """
 
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from fastapi import Request, Response
-from starlette.middleware.base import BaseHTTPMiddleware
 from loguru import logger
+from starlette.datastructures import URL
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.ctx import CTX_REQUEST_ID, CTX_TASK_RUN_ID
 from app.settings import settings
@@ -161,74 +162,81 @@ class LogManager:
         return logger
 
 
-class AccessLogMiddleware(BaseHTTPMiddleware):
+class AccessLogMiddleware:
     """
-    HTTP access log middleware.
-    Records access logs for all HTTP requests.
+    Pure ASGI HTTP access log middleware.
+    Records access logs for HTTP requests without BaseHTTPMiddleware stream overhead.
     """
 
-    def __init__(self, app, skip_paths: Optional[list[str]] = None):
-        super().__init__(app)
+    def __init__(self, app: Optional[ASGIApp], skip_paths: Optional[list[str]] = None):
+        self.app = app
         self.skip_paths = skip_paths or ["/docs", "/redoc", "/openapi.json", "/favicon.ico"]
 
     def should_skip_logging(self, path: str) -> bool:
         """Return whether logging should be skipped for the given path."""
         return any(skip_path in path for skip_path in self.skip_paths)
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        # Skip paths that should not be logged.
-        if self.should_skip_logging(request.url.path):
-            return await call_next(request)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
 
-        start_time = datetime.now()
+        path = scope.get("path", "")
+        if self.should_skip_logging(path):
+            await self.app(scope, receive, send)
+            return
 
-        # Safely resolve the client IP address.
-        client_host = "unknown"
-        if request.client:
-            client_host = request.client.host
+        start_time = time.perf_counter()
+        client = scope.get("client")
+        client_host = client[0] if client else "unknown"
+        method = scope.get("method", "")
+        url = str(URL(scope=scope))
 
-        # Read the user agent.
-        user_agent = request.headers.get("user-agent", "")
+        user_agent = ""
+        for header_name, header_value in scope.get("headers") or ():
+            if header_name.lower() == b"user-agent":
+                user_agent = header_value.decode("latin-1")
+                break
+
+        status_code: Optional[int] = None
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+            await send(message)
 
         try:
-            response = await call_next(request)
-            end_time = datetime.now()
-            process_time = (end_time - start_time).total_seconds()
-
-            # Record the access log entry.
-            log_message = (
-                f"HTTP {response.status_code} | "
-                f"{client_host} | "
-                f"{request.method} | "
-                f"{request.url} | "
-                f"{process_time:.3f}s | "
-                f"UA: {user_agent[:100]}"
-            )
-
-            # Select the log level based on the response status.
-            if response.status_code >= 500:
-                logger.error(log_message)
-            elif response.status_code >= 400:
-                logger.warning(log_message)
-            else:
-                logger.info(log_message)
-
-            return response
-
-        except Exception as e:
-            end_time = datetime.now()
-            process_time = (end_time - start_time).total_seconds()
-
-            # Record exception details.
+            await self.app(scope, receive, send_wrapper)
+        except Exception as exc:
+            process_time = time.perf_counter() - start_time
             logger.error(
                 f"HTTP ERROR | "
                 f"{client_host} | "
-                f"{request.method} | "
-                f"{request.url} | "
+                f"{method} | "
+                f"{url} | "
                 f"{process_time:.3f}s | "
-                f"Exception: {str(e)}"
+                f"Exception: {str(exc)}"
             )
             raise
+
+        process_time = time.perf_counter() - start_time
+        resolved_status = status_code if status_code is not None else 500
+        log_message = (
+            f"HTTP {resolved_status} | "
+            f"{client_host} | "
+            f"{method} | "
+            f"{url} | "
+            f"{process_time:.3f}s | "
+            f"UA: {user_agent[:100]}"
+        )
+
+        if resolved_status >= 500:
+            logger.error(log_message)
+        elif resolved_status >= 400:
+            logger.warning(log_message)
+        else:
+            logger.info(log_message)
 
 
 # Global log manager instance.
