@@ -109,9 +109,11 @@ install() {
   require_command docker
   prepare_env
 
-  docker_compose up -d --build
+  docker_compose build api
+  docker_compose up -d postgres
+  docker_compose run --rm api python -m app bootstrap
+  docker_compose up -d api
   wait_for_api
-  docker_compose exec -T api python -m app bootstrap
   print_summary
 }
 
@@ -123,9 +125,11 @@ upgrade() {
     exit 1
   fi
 
-  docker_compose up -d --build
+  docker_compose build api
+  docker_compose up -d postgres
+  docker_compose run --rm api python -m app db upgrade
+  docker_compose up -d api
   wait_for_api
-  docker_compose exec -T api python -m app db upgrade
 }
 
 logs() {

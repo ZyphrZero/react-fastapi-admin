@@ -10,6 +10,7 @@ __pycache__/
 .ruff_cache/
 app/logs/
 storage/
+exports/
 db.sqlite3
 web/node_modules
 web/dist

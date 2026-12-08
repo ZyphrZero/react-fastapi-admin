@@ -4,8 +4,9 @@
 # Quick Start:
 #   1. Copy .env.example to .env
 #   2. Edit secrets and database password
-#   3. docker compose up -d
-#   4. docker compose exec api python -m app bootstrap
+#   3. docker compose up -d postgres
+#   4. docker compose run --rm api python -m app bootstrap
+#   5. docker compose up -d api
 #
 # Access:
 #   http://YOUR_SERVER_IP:${APP_PORT:-8080}
@@ -34,6 +35,7 @@ services:
     volumes:
       - storage_data:/app/storage
       - logs_data:/app/app/logs
+      - exports_data:/app/exports
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9999/health', timeout=3)"]
       interval: 30s
@@ -64,6 +66,8 @@ volumes:
   storage_data:
     driver: local
   logs_data:
+    driver: local
+  exports_data:
     driver: local
   postgres_data:
     driver: local
