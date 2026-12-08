@@ -13,14 +13,14 @@ const API_BASE_URL = '/api/v1'
 const DEFAULT_TIMEOUT = 10000
 
 const httpClient = ky.create({
-  prefixUrl: API_BASE_URL,
+  prefix: API_BASE_URL,
   timeout: DEFAULT_TIMEOUT,
   retry: 0,
   throwHttpErrors: false,
 })
 
 const refreshClient = ky.create({
-  prefixUrl: API_BASE_URL,
+  prefix: API_BASE_URL,
   timeout: DEFAULT_TIMEOUT,
   retry: 0,
   credentials: 'include',
