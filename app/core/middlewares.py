@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import Response
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, get_route_path
 import orjson
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -238,6 +238,34 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
         # Return non-string values as-is.
         return v
 
+    @staticmethod
+    def _resolve_api_route(request: Request) -> Any:
+        fastapi_scope = request.scope.get("fastapi")
+        effective_context = (
+            fastapi_scope.get("effective_route_context") if isinstance(fastapi_scope, dict) else None
+        )
+        if (
+            effective_context is not None
+            and isinstance(getattr(effective_context, "original_route", None), APIRoute)
+            and request.method in (effective_context.methods or ())
+        ):
+            return effective_context
+
+        app: FastAPI | None = request.scope.get("app")
+        if app is None or not hasattr(app, "routes"):
+            return None
+
+        route_path = get_route_path(request.scope)
+        for route in ApiRepository.iter_api_routes(app.routes):
+            if (
+                route.path_regex
+                and route.path_regex.match(route_path)
+                and request.method in (route.methods or ())
+            ):
+                return route
+
+        return None
+
     async def get_request_log(self, request: Request, response: Response) -> dict:
         """Build audit-log data from the request and response with optimized route matching."""
         data = {
@@ -264,17 +292,11 @@ class HttpAuditLogMiddleware(BaseHTTPMiddleware):
         else:
             data["log_level"] = "error"
 
-        # Resolve route metadata.
-        app: FastAPI = request.app
-        for route in app.routes:
-            if (
-                isinstance(route, APIRoute)
-                and route.path_regex.match(request.url.path)
-                and request.method in route.methods
-            ):
-                data["module"] = ",".join(route.tags)
-                data["summary"] = ApiRepository.require_route_summary(route)
-                break
+        # Resolve route metadata (including routes nested via FastAPI include_router).
+        matched_route = self._resolve_api_route(request)
+        if matched_route is not None:
+            data["module"] = ",".join(str(tag) for tag in (matched_route.tags or ()))
+            data["summary"] = ApiRepository.require_route_summary(matched_route)
 
         # Attach user information when available.
         user_obj = getattr(request.state, "current_user", None)

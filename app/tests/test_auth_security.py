@@ -4,8 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import jwt
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.responses import Response
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from app.core.dependency import AuthControl, PermissionControl
@@ -245,6 +246,60 @@ class AuthControlSecurityTestCase(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(AuthorizationError, "权限不足"):
                 await PermissionControl.has_permission(request, current_user=user)
 
+    def test_permission_control_resolves_full_path_for_nested_router(self) -> None:
+        leaf_router = APIRouter()
+
+        @leaf_router.get("/detail/{log_id}", summary="查看日志详情", tags=["审计日志"])
+        async def detail(log_id: int, request: Request):
+            user = DummyUser(is_superuser=False)
+            await PermissionControl.has_permission(request, current_user=user)
+            return {
+                "log_id": log_id,
+                "permission_code": PermissionControl.build_permission_code(request),
+            }
+
+        v1_router = APIRouter()
+        v1_router.include_router(leaf_router, prefix="/auditlog")
+        api_router = APIRouter()
+        api_router.include_router(v1_router, prefix="/v1")
+
+        app = FastAPI()
+        app.include_router(api_router, prefix="/api")
+        client = TestClient(app, raise_server_exceptions=False)
+
+        with (
+            patch(
+                "app.core.dependency.role_repository.list_permissions_for_user",
+                new=AsyncMock(return_value={"menu_paths": ["/auditlog"], "api_ids": [1]}),
+            ),
+            patch(
+                "app.core.dependency.api_repository.list_permission_keys_by_ids",
+                new=AsyncMock(return_value=["get/api/v1/auditlog/detail/{log_id}"]),
+            ),
+        ):
+            allowed_response = client.get("/api/v1/auditlog/detail/42")
+
+        self.assertEqual(allowed_response.status_code, 200)
+        self.assertEqual(
+            allowed_response.json(),
+            {"log_id": 42, "permission_code": "get/api/v1/auditlog/detail/{log_id}"},
+        )
+
+        with (
+            patch(
+                "app.core.dependency.role_repository.list_permissions_for_user",
+                new=AsyncMock(return_value={"menu_paths": ["/auditlog"], "api_ids": []}),
+            ),
+            patch(
+                "app.core.dependency.api_repository.list_permission_keys_by_ids",
+                new=AsyncMock(return_value=[]),
+            ),
+        ):
+            denied_response = client.get("/api/v1/auditlog/detail/42")
+
+        self.assertEqual(denied_response.status_code, 403)
+        self.assertIn("路径:/api/v1/auditlog/detail/{log_id}", denied_response.json()["detail"])
+
     async def test_trusted_proxy_header_uses_original_client_ip(self) -> None:
         request = make_route_request(
             headers=[(b"x-forwarded-for", b"203.0.113.10, 10.0.0.1")],
@@ -343,6 +398,42 @@ class AuditLogMiddlewareSecurityTestCase(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "must declare summary"):
             __import__("asyncio").run(middleware.get_request_log(request, Response(status_code=200)))
+
+    def test_request_log_resolves_nested_router_module_and_summary(self) -> None:
+        leaf_router = APIRouter()
+
+        @leaf_router.get("/list", summary="查看用户列表", tags=["用户管理"])
+        async def list_users():
+            return {"ok": True}
+
+        v1_router = APIRouter()
+        v1_router.include_router(leaf_router, prefix="/user")
+        api_router = APIRouter()
+        api_router.include_router(v1_router, prefix="/v1")
+
+        app = FastAPI()
+        app.add_middleware(HttpAuditLogMiddleware, methods=["GET"], exclude_paths=[])
+        app.include_router(api_router, prefix="/api")
+
+        # Direct call without FastAPI route dispatch still resolves nested routes via app.routes.
+        request = make_route_request(path="/api/v1/user/list")
+        request.scope["app"] = app
+        middleware = HttpAuditLogMiddleware(app=app, methods=["GET"], exclude_paths=[])
+        direct_data = __import__("asyncio").run(middleware.get_request_log(request, Response(status_code=200)))
+        self.assertEqual(direct_data["module"], "用户管理")
+        self.assertEqual(direct_data["summary"], "查看用户列表")
+
+        # End-to-end middleware dispatch resolves nested route metadata from FastAPI's effective context.
+        add_task_mock = AsyncMock()
+        with patch("app.core.middlewares.BgTasks.add_task", new=add_task_mock):
+            response = TestClient(app).get("/api/v1/user/list")
+
+        self.assertEqual(response.status_code, 200)
+        add_task_mock.assert_awaited_once()
+        audit_kwargs = add_task_mock.await_args.kwargs
+        self.assertEqual(audit_kwargs["module"], "用户管理")
+        self.assertEqual(audit_kwargs["summary"], "查看用户列表")
+        self.assertEqual(audit_kwargs["path"], "/api/v1/user/list")
 
     def test_streaming_response_bodies_are_skipped(self) -> None:
         class StreamingResponseStub:

@@ -3,6 +3,7 @@ from typing import Annotated, Optional, Set
 
 import jwt
 from fastapi import Depends, Query, Request, Security
+from fastapi.routing import get_route_path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from tortoise.expressions import F
 
@@ -199,10 +200,36 @@ class PermissionControl:
     """Permission controller based on role-aggregated API permissions."""
 
     @classmethod
-    def build_permission_code(cls, request: Request) -> str:
+    def resolve_route_path(cls, request: Request) -> str:
+        # FastAPI 0.165+ keeps scope["route"] as the unprefixed leaf APIRoute when mounted via include_router.
+        fastapi_scope = request.scope.get("fastapi")
+        effective_context = (
+            fastapi_scope.get("effective_route_context") if isinstance(fastapi_scope, dict) else None
+        )
+        effective_path = getattr(effective_context, "path_format", None)
+        if effective_path:
+            return effective_path
+
         route = request.scope.get("route")
-        route_path = getattr(route, "path_format", None) or request.url.path
-        return f"{request.method.lower()}{route_path}"
+        app = request.scope.get("app")
+        if app is not None and hasattr(app, "routes"):
+            route_path = get_route_path(request.scope)
+            for candidate in api_repository.iter_api_routes(app.routes):
+                if (
+                    route is not None
+                    and candidate.original_route is route
+                    and candidate.path_regex
+                    and candidate.path_regex.match(route_path)
+                    and request.method in (candidate.methods or ())
+                    and candidate.path_format
+                ):
+                    return candidate.path_format
+
+        return getattr(route, "path_format", None) or request.url.path
+
+    @classmethod
+    def build_permission_code(cls, request: Request) -> str:
+        return f"{request.method.lower()}{cls.resolve_route_path(request)}"
 
     @classmethod
     async def has_permission(cls, request: Request, current_user: User = Depends(AuthControl.is_authed)) -> None:
@@ -220,7 +247,7 @@ class PermissionControl:
         if current_permission in permission_keys:
             return
 
-        raise AuthorizationError(f"权限不足 - 方法:{request.method} 路径:{getattr(request.scope.get('route'), 'path_format', request.url.path)}")
+        raise AuthorizationError(f"权限不足 - 方法:{request.method} 路径:{cls.resolve_route_path(request)}")
 
     @classmethod
     async def check_permission_by_code(cls, current_user: User, permission_code: str) -> bool:

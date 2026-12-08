@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 from tortoise.expressions import Q
 
 from app.models.admin import Api
@@ -88,21 +88,25 @@ class ApiRepository(BaseRepository[Api, ApiCreate, ApiUpdate]):
         return [f"{api.method.lower()}{api.path}" for api in api_objects]
 
     @staticmethod
-    def get_route_primary_method(route: APIRoute) -> str:
+    def iter_api_routes(routes: Iterable[object]) -> Iterator[RouteContext]:
+        for route_context in iter_route_contexts(list(routes)):
+            if isinstance(route_context.original_route, APIRoute):
+                yield route_context
+
+    @staticmethod
+    def get_route_primary_method(route: APIRoute | RouteContext) -> str:
         methods = sorted(method for method in route.methods or [] if method not in {"HEAD", "OPTIONS"})
         return methods[0] if methods else "UNKNOWN"
 
     @staticmethod
-    def require_route_summary(route: APIRoute) -> str:
+    def require_route_summary(route: APIRoute | RouteContext) -> str:
         if not route.summary:
             raise ValueError(f"Route {ApiRepository.get_route_primary_method(route)} {route.path_format} must declare summary")
         return route.summary
 
     @staticmethod
     def validate_route_summaries(routes: Iterable[object]) -> None:
-        for route in routes:
-            if not isinstance(route, APIRoute):
-                continue
+        for route in ApiRepository.iter_api_routes(routes):
             ApiRepository.require_route_summary(route)
 
     @staticmethod
@@ -117,20 +121,20 @@ class ApiRepository(BaseRepository[Api, ApiCreate, ApiUpdate]):
     @staticmethod
     def build_route_definitions(routes: Iterable[object], *, path_prefix: str = "") -> list[ApiRouteDefinition]:
         definitions: list[ApiRouteDefinition] = []
-        for route in routes:
-            if not isinstance(route, APIRoute) or not route.dependencies:
+        for route in ApiRepository.iter_api_routes(routes):
+            if not route.dependencies:
                 continue
             if (route.openapi_extra or {}).get("skip_api_catalog"):
                 continue
 
-            methods = [method for method in route.methods if method not in {"HEAD", "OPTIONS"}]
+            methods = [method for method in (route.methods or ()) if method not in {"HEAD", "OPTIONS"}]
             if not methods:
                 continue
 
             definitions.append(
                 ApiRouteDefinition(
                     method=ApiRepository.get_route_primary_method(route),
-                    path=ApiRepository.join_route_path(path_prefix, route.path_format),
+                    path=ApiRepository.join_route_path(path_prefix, route.path_format or ""),
                     summary=ApiRepository.require_route_summary(route),
                     tags=str(route.tags[0]) if route.tags else "未分类",
                 )
