@@ -276,11 +276,17 @@ const Profile = () => {
       if (pendingAvatarPreviewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(pendingAvatarPreviewUrl)
       }
+    },
+    [pendingAvatarPreviewUrl],
+  )
+
+  useEffect(
+    () => () => {
       if (avatarEditorSrc.startsWith('blob:')) {
         URL.revokeObjectURL(avatarEditorSrc)
       }
     },
-    [avatarEditorSrc, pendingAvatarPreviewUrl],
+    [avatarEditorSrc],
   )
 
   const isProfileDirty =

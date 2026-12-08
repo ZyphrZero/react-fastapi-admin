@@ -21,6 +21,9 @@ const ForbiddenPage = lazy(() =>
 const NotFoundPage = lazy(() =>
   import('@/pages/ErrorPages').then((module) => ({ default: module.NotFoundPage })),
 )
+const ServerErrorPage = lazy(() =>
+  import('@/pages/ErrorPages').then((module) => ({ default: module.ServerErrorPage })),
+)
 
 const routeFallback = (
   <div className="min-h-[320px] flex items-center justify-center">
@@ -45,6 +48,7 @@ const router = createBrowserRouter([
   {
     path: '/',
     element: <ProtectedRoute>{withSuspense(<Layout />)}</ProtectedRoute>,
+    errorElement: withSuspense(<ServerErrorPage />),
     children: [
       {
         index: true,
@@ -97,14 +101,6 @@ const router = createBrowserRouter([
         element: (
           <PermissionRoute requiredPath="/system/audit">
             {withSuspense(<AuditLog />)}
-          </PermissionRoute>
-        ),
-      },
-      {
-        path: 'system/upload',
-        element: (
-          <PermissionRoute requiredPath="/system/upload">
-            <div>文件管理页面</div>
           </PermissionRoute>
         ),
       },

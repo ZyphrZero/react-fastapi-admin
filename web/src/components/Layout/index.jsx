@@ -5,12 +5,14 @@ import api from '@/api'
 import { SidebarInset, SidebarProvider, useSidebar } from '@/components/ui/sidebar'
 import { useAppMeta } from '@/hooks/useAppMeta'
 import { cn } from '@/lib/utils'
+import { findFirstAccessiblePath } from '@/utils/permission'
 import {
   clearSession,
   getStoredMenus,
   getStoredUserInfo,
   setStoredApiPermissions,
   setStoredMenus,
+  setStoredUserInfo,
   subscribeSessionChange,
 } from '@/utils/session'
 
@@ -142,7 +144,8 @@ const AppLayout = () => {
   const [sidebarWidth, setSidebarWidth] = useState(() => getInitialSidebarWidth())
   const [isResizingSidebar, setIsResizingSidebar] = useState(false)
   const [userInfo, setUserInfo] = useState(() => getStoredUserInfo())
-  const [menuItems, setMenuItems] = useState(() => mapMenuTreeToItems(getStoredMenus()))
+  const [rawMenus, setRawMenus] = useState(() => getStoredMenus())
+  const menuItems = useMemo(() => mapMenuTreeToItems(rawMenus), [rawMenus])
   const [menuLoading, setMenuLoading] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const appMeta = useAppMeta()
@@ -165,23 +168,43 @@ const AppLayout = () => {
     [location.pathname, menuItems],
   )
 
+  const homePath = useMemo(() => {
+    if (userInfo?.is_superuser) {
+      return DEFAULT_TAB.key
+    }
+    return findFirstAccessiblePath(rawMenus)
+  }, [rawMenus, userInfo])
+
+  const homeTab = useMemo(
+    () => ({
+      key: homePath,
+      label: breadcrumbNameMap[homePath] || DEFAULT_TAB.label,
+      closable: false,
+    }),
+    [breadcrumbNameMap, homePath],
+  )
+
   const currentTabLabel = breadcrumbNameMap[activeTab] || activeTab
-  const tabSyncKey = `${activeTab}::${currentTabLabel}`
+  const isErrorRoute = activeTab === '/forbidden'
+  const tabSyncKey = `${activeTab}::${currentTabLabel}::${homeTab.key}`
   const [tabs, setTabs] = useState(() =>
-    activeTab === DEFAULT_TAB.key
-      ? [DEFAULT_TAB]
-      : [DEFAULT_TAB, { key: activeTab, label: currentTabLabel, closable: true }],
+    activeTab === homeTab.key || isErrorRoute
+      ? [homeTab]
+      : [homeTab, { key: activeTab, label: currentTabLabel, closable: true }],
   )
   const [syncedTabKey, setSyncedTabKey] = useState(tabSyncKey)
   if (syncedTabKey !== tabSyncKey) {
     setSyncedTabKey(tabSyncKey)
     setTabs((previousTabs) => {
+      if (isErrorRoute) {
+        return previousTabs.length > 0 ? previousTabs : [homeTab]
+      }
       const currentTab = previousTabs.find((tab) => tab.key === activeTab)
 
       if (!currentTab) {
         return [
           ...previousTabs,
-          { key: activeTab, label: currentTabLabel, closable: activeTab !== DEFAULT_TAB.key },
+          { key: activeTab, label: currentTabLabel, closable: activeTab !== homeTab.key },
         ]
       }
 
@@ -223,20 +246,17 @@ const AppLayout = () => {
           return previousTabs
         }
 
-        return [
-          ...previousTabs,
-          { key: path, label: nextLabel, closable: path !== DEFAULT_TAB.key },
-        ]
+        return [...previousTabs, { key: path, label: nextLabel, closable: path !== homeTab.key }]
       })
 
       navigate(path)
     },
-    [navigate, resolveTabLabel],
+    [homeTab.key, navigate, resolveTabLabel],
   )
 
   const removeTab = useCallback(
     (targetKey) => {
-      if (targetKey === DEFAULT_TAB.key) {
+      if (targetKey === homeTab.key) {
         return
       }
 
@@ -249,7 +269,7 @@ const AppLayout = () => {
         navigate(fallbackTab.key)
       }
     },
-    [activeTab, navigate, tabs],
+    [activeTab, homeTab.key, navigate, tabs],
   )
 
   const closeOtherTabs = useCallback(
@@ -258,11 +278,11 @@ const AppLayout = () => {
       setTabs(nextTabs)
 
       if (!nextTabs.some((tab) => tab.key === activeTab)) {
-        const target = nextTabs.find((tab) => tab.key === anchorKey) || nextTabs[0] || DEFAULT_TAB
+        const target = nextTabs.find((tab) => tab.key === anchorKey) || nextTabs[0] || homeTab
         navigate(target.key)
       }
     },
-    [activeTab, navigate, tabs],
+    [activeTab, homeTab, navigate, tabs],
   )
 
   const closeLeftTabs = useCallback(
@@ -301,13 +321,13 @@ const AppLayout = () => {
 
   const closeAllTabs = useCallback(() => {
     const pinnedTabs = tabs.filter((tab) => !tab.closable)
-    const nextTabs = pinnedTabs.length > 0 ? pinnedTabs : [DEFAULT_TAB]
+    const nextTabs = pinnedTabs.length > 0 ? pinnedTabs : [homeTab]
     setTabs(nextTabs)
 
     if (!nextTabs.some((tab) => tab.key === activeTab)) {
       navigate(nextTabs[0].key)
     }
-  }, [activeTab, navigate, tabs])
+  }, [activeTab, homeTab, navigate, tabs])
 
   const handleTabChange = useCallback(
     (key) => {
@@ -352,25 +372,25 @@ const AppLayout = () => {
       setMenuLoading(true)
 
       try {
-        const [menuResponse, apiPermissionResponse] = await Promise.all([
+        const [menuResponse, apiPermissionResponse, userInfoResponse] = await Promise.all([
           api.auth.getUserMenu(),
           api.auth.getUserApi(),
+          api.auth.getUserInfo(),
         ])
 
         if (!cancelled) {
           const nextMenus = menuResponse.data || []
-          setMenuItems(mapMenuTreeToItems(nextMenus))
+          setRawMenus(nextMenus)
           setStoredMenus(nextMenus)
           setStoredApiPermissions(apiPermissionResponse.data || [])
+          if (userInfoResponse?.data) {
+            setUserInfo(userInfoResponse.data)
+            setStoredUserInfo(userInfoResponse.data)
+          }
         }
       } catch (error) {
         console.error('Failed to fetch menu data:', error)
-
-        if (!cancelled) {
-          setMenuItems([])
-          setStoredMenus([])
-          setStoredApiPermissions([])
-        }
+        // Preserve previously cached menus/permissions on transient network failures.
       } finally {
         if (!cancelled) {
           setMenuLoading(false)
@@ -388,6 +408,7 @@ const AppLayout = () => {
   useEffect(() => {
     const handleSessionChange = () => {
       setUserInfo(getStoredUserInfo())
+      setRawMenus(getStoredMenus())
     }
 
     return subscribeSessionChange(handleSessionChange)

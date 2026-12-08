@@ -62,7 +62,8 @@ import { usePasswordPolicy } from '@/hooks/usePasswordPolicy'
 import { cn } from '@/lib/utils'
 import { resolveAvatarUrl } from '@/utils/avatar'
 import { validatePasswordAgainstPolicy } from '@/utils/passwordStrength'
-import { clearSession, getStoredUserInfo } from '@/utils/session'
+import { hasApiPermission } from '@/utils/permission'
+import { clearSession, getStoredApiPermissions, getStoredUserInfo } from '@/utils/session'
 
 const DEFAULT_PAGE_SIZE = 20
 const PAGE_SIZE_OPTIONS = ['10', '20', '50', '100']
@@ -422,6 +423,12 @@ const UserManagement = () => {
   )
 
   const fetchRoles = useCallback(async () => {
+    const actor = getStoredUserInfo()
+    const apiPerms = getStoredApiPermissions()
+    if (!hasApiPermission('get/api/v1/role/list', apiPerms, actor)) {
+      setRoles([])
+      return
+    }
     try {
       const response = await api.roles.getList({ page: 1, page_size: 1000 })
       setRoles(response.data || [])
@@ -1366,6 +1373,7 @@ const UserManagement = () => {
                 <Field>
                   <FieldLabel htmlFor="user-superuser-status">超级管理员权限</FieldLabel>
                   <Select
+                    disabled={!currentUser?.is_superuser}
                     value={modalValues.is_superuser ? 'true' : 'false'}
                     onValueChange={(value) => updateModalField('is_superuser', value === 'true')}
                   >

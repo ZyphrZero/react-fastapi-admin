@@ -902,9 +902,9 @@ const ApiManagement = () => {
           <div className="flex min-w-0 flex-col gap-4">
             <Card>
               <CardContent>
-                <form onSubmit={handleSearch}>
-                  <FieldGroup className="grid gap-3 md:grid-cols-2 xl:grid-cols-[1.15fr_1.05fr_8.5rem_9.5rem_11.5rem_auto] xl:items-end">
-                    <Field>
+                <form onSubmit={handleSearch} className="@container">
+                  <FieldGroup className="grid gap-3 @md:grid-cols-2 @md:items-end @2xl:grid-cols-3 @[68rem]:grid-cols-[minmax(12rem,1.25fr)_minmax(11rem,1.1fr)_8.5rem_9.5rem_11.5rem_auto]">
+                    <Field className="min-w-0">
                       <FieldLabel htmlFor="api-search-path">API 路径</FieldLabel>
                       <Input
                         id="api-search-path"
@@ -916,7 +916,7 @@ const ApiManagement = () => {
                       />
                     </Field>
 
-                    <Field>
+                    <Field className="min-w-0">
                       <FieldLabel htmlFor="api-search-summary">API 描述</FieldLabel>
                       <Input
                         id="api-search-summary"

@@ -43,7 +43,7 @@ export const defaultLoggingValues = {
   log_rotation: '1 day',
   log_max_file_size: '10 MB',
   log_enable_access_log: true,
-  access_log_requires_restart: true,
+  access_log_requires_restart: false,
 }
 
 export const defaultSecurityValues = {
@@ -65,6 +65,7 @@ export const defaultStorageValues = {
   local_full_url: '',
   oss_access_key_id: '',
   oss_access_key_secret: '',
+  oss_access_key_secret_configured: false,
   oss_bucket_name: '',
   oss_endpoint: '',
   oss_bucket_domain: '',
@@ -176,11 +177,11 @@ export const validateSecuritySettings = (values) => {
   if (!Number.isInteger(passwordMinLength) || passwordMinLength < 6 || passwordMinLength > 72) {
     errors.password_min_length = '密码最小长度必须为 6 到 72 之间的整数'
   }
-  if (!Number.isInteger(maxRequests) || maxRequests < 1) {
-    errors.rate_limit_max_requests = '最大请求数必须为大于 0 的整数'
+  if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > 100000) {
+    errors.rate_limit_max_requests = '最大请求数必须为 1 到 100000 之间的整数'
   }
-  if (!Number.isInteger(windowSeconds) || windowSeconds < 1) {
-    errors.rate_limit_window_seconds = '时间窗口必须为大于 0 的整数'
+  if (!Number.isInteger(windowSeconds) || windowSeconds < 1 || windowSeconds > 86400) {
+    errors.rate_limit_window_seconds = '时间窗口必须为 1 到 86400 之间的整数'
   }
   return errors
 }
@@ -188,13 +189,15 @@ export const validateSecuritySettings = (values) => {
 export const validateStorageSettings = (values) => {
   const errors = {}
   if (!values.local_upload_dir.trim()) errors.local_upload_dir = '请填写本地上传目录'
-  if (!values.oss_upload_dir.trim()) errors.oss_upload_dir = '请填写上传目录'
 
   if (values.provider === 'oss') {
+    if (!values.oss_upload_dir.trim()) {
+      errors.oss_upload_dir = '请填写上传目录'
+    }
     if (!values.oss_access_key_id.trim()) {
       errors.oss_access_key_id = '启用对象存储时必须填写 AccessKey ID'
     }
-    if (!values.oss_access_key_secret.trim()) {
+    if (!values.oss_access_key_secret.trim() && !values.oss_access_key_secret_configured) {
       errors.oss_access_key_secret = '启用对象存储时必须填写 AccessKey Secret'
     }
     if (!values.oss_bucket_name.trim()) {

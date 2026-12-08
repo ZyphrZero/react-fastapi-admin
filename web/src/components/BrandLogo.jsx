@@ -111,11 +111,11 @@ const BrandMark = ({ className }) => (
     />
     <path
       d="M18.4 21.4C25.6 17.9 33.4 18.1 40.9 20.2C44.1 21.1 45.2 24 43.3 26.2L32.6 37.9C31.1 39.5 31.8 41.8 34 41.8C37.6 41.7 41.2 40.6 45.6 38.5"
-      stroke="url(#brand-logo-shadow-stroke)"
+      stroke="url(#brand-logo-stroke-main)"
       strokeWidth="10"
       strokeLinecap="round"
       strokeLinejoin="round"
-      opacity="0.52"
+      opacity="0.32"
     />
     <path
       d="M18.4 20C25.6 16.5 33.4 16.7 40.9 18.8C44.1 19.7 45.2 22.6 43.3 24.8L32.6 36.5C31.1 38.1 31.8 40.4 34 40.4C37.6 40.3 41.2 39.2 45.6 37.1"

@@ -28,10 +28,21 @@ export const getPasswordChecks = (policy = {}) => {
   return checks
 }
 
+const MAX_BCRYPT_PASSWORD_BYTES = 72
+const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null
+
+const getUtf8ByteLength = (value = '') => {
+  if (!value) return 0
+  return textEncoder ? textEncoder.encode(value).length : value.length
+}
+
 export const validatePasswordAgainstPolicy = (password, policy = {}) => {
   const normalizedPolicy = normalizePasswordPolicy(policy)
 
   if (!password) return '请输入密码'
+  if (getUtf8ByteLength(password) > MAX_BCRYPT_PASSWORD_BYTES) {
+    return `密码长度超过安全上限（UTF-8 编码不能超过 ${MAX_BCRYPT_PASSWORD_BYTES} 字节）`
+  }
   if (password.length < normalizedPolicy.password_min_length) {
     return `密码长度不能少于 ${normalizedPolicy.password_min_length} 个字符`
   }
@@ -111,8 +122,14 @@ export const checkPasswordStrength = (password, policy = {}) => {
     }
   }
 
-  const finalScore = Math.min(100, Math.round(score))
-  const passedAll = passed.length === checks.length
+  const byteLength = getUtf8ByteLength(password)
+  const withinByteLimit = byteLength <= MAX_BCRYPT_PASSWORD_BYTES
+  if (!withinByteLimit) {
+    suggestions.push(`密码 UTF-8 编码不能超过 ${MAX_BCRYPT_PASSWORD_BYTES} 字节`)
+  }
+
+  const finalScore = withinByteLimit ? Math.min(100, Math.round(score)) : 0
+  const passedAll = withinByteLimit && passed.length === checks.length
   const level = passedAll
     ? 'strong'
     : passed.length >= Math.ceil(checks.length * 0.7)

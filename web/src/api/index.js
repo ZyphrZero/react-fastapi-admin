@@ -4,11 +4,23 @@ export default {
   // Authentication APIs.
   auth: {
     login: (data) =>
-      request.post('/base/access_token', data, { noNeedToken: true, noAuthRefresh: true }),
+      request.post('/base/access_token', data, {
+        noNeedToken: true,
+        noAuthRefresh: true,
+        withCredentials: true,
+      }),
     register: (data) =>
-      request.post('/base/register', data, { noNeedToken: true, noAuthRefresh: true }),
+      request.post('/base/register', data, {
+        noNeedToken: true,
+        noAuthRefresh: true,
+        withCredentials: true,
+      }),
     refreshToken: () =>
-      request.post('/base/refresh_token', undefined, { noNeedToken: true, noAuthRefresh: true }),
+      request.post('/base/refresh_token', undefined, {
+        noNeedToken: true,
+        noAuthRefresh: true,
+        withCredentials: true,
+      }),
     getAppMeta: () => request.get('/base/app_meta', { noNeedToken: true, noAuthRefresh: true }),
     getOverview: () => request.get('/base/overview'),
     getUserInfo: () => request.get('/base/userinfo'),
@@ -16,14 +28,16 @@ export default {
     getUserMenu: () => request.get('/base/usermenu'),
     getUserApi: () => request.get('/base/userapi'),
     getPasswordPolicy: () => request.get('/base/password_policy'),
-    updatePassword: (data = {}) => request.post('/base/update_password', data),
+    updatePassword: (data = {}) =>
+      request.post('/base/update_password', data, { withCredentials: true }),
     updateProfile: (data = {}) => request.post('/base/update_profile', data),
     uploadAvatar: (file) => {
       const formData = new FormData()
       formData.append('file', file)
       return request.post('/base/upload_avatar', formData)
     },
-    logout: () => request.post('/base/logout'),
+    logout: () =>
+      request.post('/base/logout', undefined, { noAuthRefresh: true, withCredentials: true }),
   },
 
   // System settings APIs.

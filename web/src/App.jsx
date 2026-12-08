@@ -1,5 +1,6 @@
 import { RouterProvider } from 'react-router-dom'
 
+import AppErrorBoundary from '@/components/AppErrorBoundary'
 import { ThemeProvider } from '@/components/theme-provider'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -30,18 +31,20 @@ function App() {
   const notificationPosition = appMeta.notification_position || 'top-right'
 
   return (
-    <ThemeProvider defaultTheme="system" storageKey="react-fastapi-admin-theme">
-      <TooltipProvider>
-        <RouterProvider router={router} />
-        <Toaster
-          richColors
-          position={notificationPosition}
-          duration={Number(appMeta.notification_duration) || 4000}
-          visibleToasts={Number(appMeta.notification_visible_toasts) || 3}
-          swipeDirections={getToastSwipeDirections(notificationPosition)}
-        />
-      </TooltipProvider>
-    </ThemeProvider>
+    <AppErrorBoundary>
+      <ThemeProvider defaultTheme="system" storageKey="react-fastapi-admin-theme">
+        <TooltipProvider>
+          <RouterProvider router={router} />
+          <Toaster
+            richColors
+            position={notificationPosition}
+            duration={Number(appMeta.notification_duration) || 4000}
+            visibleToasts={Number(appMeta.notification_visible_toasts) || 3}
+            swipeDirections={getToastSwipeDirections(notificationPosition)}
+          />
+        </TooltipProvider>
+      </ThemeProvider>
+    </AppErrorBoundary>
   )
 }
 

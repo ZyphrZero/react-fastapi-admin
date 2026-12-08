@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -148,6 +148,9 @@ const AvatarEditorDialog = ({
     )
   }
 
+  const cropStageRef = useRef(null)
+  const wheelHandlerRef = useRef(null)
+
   const handleWheel = (event) => {
     if (!imageSize.width || !imageSize.height) {
       return
@@ -162,6 +165,24 @@ const AvatarEditorDialog = ({
 
     applyZoomAtPoint(nextZoom, pointX, pointY)
   }
+
+  useEffect(() => {
+    wheelHandlerRef.current = handleWheel
+  })
+
+  useEffect(() => {
+    const node = cropStageRef.current
+    if (!open || !node) {
+      return undefined
+    }
+    const onNativeWheel = (event) => {
+      wheelHandlerRef.current?.(event)
+    }
+    node.addEventListener('wheel', onNativeWheel, { passive: false })
+    return () => {
+      node.removeEventListener('wheel', onNativeWheel)
+    }
+  }, [open])
 
   const handlePointerDown = (event) => {
     if (!imageSize.width || !imageSize.height) {
@@ -240,8 +261,12 @@ const AvatarEditorDialog = ({
       outputSize,
     )
 
-    const blob = await canvasToBlob(canvas, 'image/webp', 0.86)
-    await onConfirm(blob)
+    try {
+      const blob = await canvasToBlob(canvas, 'image/webp', 0.86)
+      await onConfirm(blob)
+    } catch (error) {
+      console.error('Avatar crop confirm failed:', error)
+    }
   }
 
   return (
@@ -257,12 +282,12 @@ const AvatarEditorDialog = ({
         <div className="grid gap-6 px-6 pb-6 lg:grid-cols-[minmax(0,1fr)_15rem]">
           <div className="flex flex-col gap-4">
             <div
+              ref={cropStageRef}
               className="relative size-[280px] touch-none overflow-hidden rounded-2xl border bg-muted/30 shadow-inner"
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              onWheel={handleWheel}
             >
               <img
                 ref={imageRef}

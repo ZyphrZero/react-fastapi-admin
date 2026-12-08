@@ -4,10 +4,40 @@ const USER_INFO_KEY = 'userInfo'
 const USER_MENUS_KEY = 'userMenus'
 const USER_API_PERMISSIONS_KEY = 'userApiPermissions'
 const SESSION_UPDATED_EVENT = 'app:session-updated'
+const SESSION_SYNC_CHANNEL = 'app:session-sync'
 const storage = window.sessionStorage
 
-const emitSessionUpdated = () => {
+const sessionChannel =
+  typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
+    ? new window.BroadcastChannel(SESSION_SYNC_CHANNEL)
+    : null
+
+const emitSessionUpdated = (broadcastType = null) => {
   window.dispatchEvent(new Event(SESSION_UPDATED_EVENT))
+  if (broadcastType && sessionChannel) {
+    try {
+      sessionChannel.postMessage({ type: broadcastType })
+    } catch {
+      // Ignore BroadcastChannel errors in restricted contexts.
+    }
+  }
+}
+
+const clearLocalSessionOnly = () => {
+  storage.removeItem(ACCESS_TOKEN_KEY)
+  storage.removeItem(REFRESH_SESSION_KEY)
+  storage.removeItem(USER_INFO_KEY)
+  storage.removeItem(USER_MENUS_KEY)
+  storage.removeItem(USER_API_PERMISSIONS_KEY)
+}
+
+if (sessionChannel) {
+  sessionChannel.addEventListener('message', (event) => {
+    if (event.data?.type === 'logout') {
+      clearLocalSessionOnly()
+      window.dispatchEvent(new Event(SESSION_UPDATED_EVENT))
+    }
+  })
 }
 
 export const getAccessToken = () => storage.getItem(ACCESS_TOKEN_KEY)
@@ -104,20 +134,14 @@ export const setStoredApiPermissions = (permissions) => {
 export const hasSession = () => Boolean(getAccessToken() || hasRefreshSession())
 
 export const clearSession = () => {
-  storage.removeItem(ACCESS_TOKEN_KEY)
-  storage.removeItem(REFRESH_SESSION_KEY)
-  storage.removeItem(USER_INFO_KEY)
-  storage.removeItem(USER_MENUS_KEY)
-  storage.removeItem(USER_API_PERMISSIONS_KEY)
-  emitSessionUpdated()
+  clearLocalSessionOnly()
+  emitSessionUpdated('logout')
 }
 
 export const subscribeSessionChange = (listener) => {
   window.addEventListener(SESSION_UPDATED_EVENT, listener)
-  window.addEventListener('storage', listener)
 
   return () => {
     window.removeEventListener(SESSION_UPDATED_EVENT, listener)
-    window.removeEventListener('storage', listener)
   }
 }

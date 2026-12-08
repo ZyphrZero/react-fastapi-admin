@@ -1,11 +1,15 @@
 import { Navigate } from 'react-router-dom'
-import { hasSession } from '@/utils/session'
+
+import { findFirstAccessiblePath } from '@/utils/permission'
+import { getStoredMenus, getStoredUserInfo, hasSession } from '@/utils/session'
 
 const LoginRedirect = () => {
   const authenticated = hasSession()
 
   if (authenticated) {
-    return <Navigate to="/dashboard" replace />
+    const userInfo = getStoredUserInfo()
+    const target = userInfo?.is_superuser ? '/dashboard' : findFirstAccessiblePath(getStoredMenus())
+    return <Navigate to={target} replace />
   }
 
   return <Navigate to="/login" replace />

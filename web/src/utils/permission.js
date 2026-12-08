@@ -26,6 +26,16 @@ export const canAccessPath = (path, menus = []) => {
   return flattenMenuPaths(menus).has(path)
 }
 
+export const hasApiPermission = (permissionCode, apiPermissions = [], userInfo = null) => {
+  if (userInfo?.is_superuser) {
+    return true
+  }
+  if (!permissionCode || !Array.isArray(apiPermissions)) {
+    return false
+  }
+  return apiPermissions.includes(permissionCode)
+}
+
 export const findFirstAccessiblePath = (menus = []) => {
   for (const item of menus) {
     if (Array.isArray(item?.children) && item.children.length > 0) {

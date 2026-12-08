@@ -1,22 +1,35 @@
+import { useEffect, useState } from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 
-import { getStoredMenus, getStoredUserInfo, hasSession } from '@/utils/session'
 import { canAccessPath } from '@/utils/permission'
+import {
+  getStoredMenus,
+  getStoredUserInfo,
+  hasSession,
+  subscribeSessionChange,
+} from '@/utils/session'
+
+const readAuthSnapshot = () => ({
+  authenticated: hasSession(),
+  userInfo: getStoredUserInfo(),
+  menus: getStoredMenus(),
+})
 
 const PermissionRoute = ({ children, requiredPath }) => {
   const location = useLocation()
+  const [snapshot, setSnapshot] = useState(() => readAuthSnapshot())
 
-  if (!hasSession()) {
+  useEffect(() => subscribeSessionChange(() => setSnapshot(readAuthSnapshot())), [])
+
+  if (!snapshot.authenticated) {
     return <Navigate to="/login" replace />
   }
 
-  const userInfo = getStoredUserInfo()
-  if (userInfo?.is_superuser) {
+  if (snapshot.userInfo?.is_superuser) {
     return children
   }
 
-  const storedMenus = getStoredMenus()
-  if (!canAccessPath(requiredPath, storedMenus)) {
+  if (!canAccessPath(requiredPath, snapshot.menus)) {
     return <Navigate to="/forbidden" replace state={{ from: location.pathname }} />
   }
 

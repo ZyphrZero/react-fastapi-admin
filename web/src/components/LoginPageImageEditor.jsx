@@ -107,9 +107,9 @@ const LoginPageImageEditor = ({
   }
 
   const handleImageError = (event) => {
-    if (event.currentTarget.src !== defaultLoginPageImage) {
-      event.currentTarget.src = defaultLoginPageImage
+    if (failedSrc !== resolvedSrc) {
       setFailedSrc(resolvedSrc)
+      event.currentTarget.src = defaultLoginPageImage
     }
   }
 

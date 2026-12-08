@@ -491,7 +491,11 @@ const AppSidebar = ({
               )}
             >
               <Link
-                to="/dashboard"
+                to={
+                  userInfo?.is_superuser
+                    ? '/dashboard'
+                    : menuItems?.[0]?.children?.[0]?.key || menuItems?.[0]?.key || '/profile'
+                }
                 onClick={() => {
                   if (isMobile) {
                     setOpenMobile(false)

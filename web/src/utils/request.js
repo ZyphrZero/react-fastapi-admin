@@ -28,6 +28,19 @@ const refreshClient = ky.create({
 })
 
 let refreshPromise = null
+let authErrorHandled = false
+
+const triggerAuthRedirectOnce = () => {
+  if (authErrorHandled) {
+    return
+  }
+  authErrorHandled = true
+  clearSession()
+  handleAuthError(401)
+  window.setTimeout(() => {
+    authErrorHandled = false
+  }, 1000)
+}
 
 const normalizePath = (url) => String(url || '').replace(/^\/+/, '')
 
@@ -88,6 +101,9 @@ const parseResponsePayload = async (rawResponse, responseType) => {
   try {
     return JSON.parse(text)
   } catch {
+    if (contentType.includes('text/html') || text.trimStart().startsWith('<!')) {
+      return { code: 404, msg: '接口不存在或返回了非 JSON 响应', data: null }
+    }
     return text
   }
 }
@@ -142,19 +158,20 @@ const executeRequest = async (config = {}) => {
 
   const headers = new Headers(customHeaders || {})
 
+  let requestToken = null
   if (!noNeedToken) {
     let token = getAccessToken()
     if (!token && hasRefreshSession()) {
       try {
         token = await getRefreshPromise()
       } catch (error) {
-        clearSession()
-        handleAuthError(401)
+        triggerAuthRedirectOnce()
         throw error
       }
     }
 
     if (token) {
+      requestToken = token
       headers.set('Authorization', `Bearer ${token}`)
     }
   }
@@ -193,7 +210,10 @@ const executeRequest = async (config = {}) => {
 
   if (response.status === 401 && !noNeedToken && !noAuthRefresh && !_retry && hasRefreshSession()) {
     try {
-      const token = await getRefreshPromise()
+      const latestToken = getAccessToken()
+      // If another concurrent request already rotated the access token, reuse it instead of triggering duplicate rotation.
+      const token =
+        latestToken && latestToken !== requestToken ? latestToken : await getRefreshPromise()
       const retryHeaders = new Headers(customHeaders || {})
       retryHeaders.set('Authorization', `Bearer ${token}`)
       return executeRequest({
@@ -202,15 +222,14 @@ const executeRequest = async (config = {}) => {
         _retry: true,
       })
     } catch (refreshError) {
-      clearSession()
-      handleAuthError(401)
+      triggerAuthRedirectOnce()
       throw refreshError
     }
   }
 
   if (!rawResponse.ok) {
     if (response.status === 401) {
-      handleAuthError(response.status)
+      triggerAuthRedirectOnce()
     }
     throw createHttpError(response, `HTTP ${response.status}`)
   }
@@ -224,9 +243,6 @@ const executeRequest = async (config = {}) => {
   }
 
   if (isBusinessError(response)) {
-    if (response.status === 401) {
-      handleAuthError(response.status)
-    }
     throw createHttpError(response, 'Business Error')
   }
 

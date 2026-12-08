@@ -221,7 +221,7 @@ export const useErrorHandler = () => {
    * @param {number} duration - Duration.
    */
   const showLoading = useCallback(
-    (msg = '加载中...', duration = 0) => {
+    (msg = '加载中...', duration = Infinity) => {
       return message.loading(msg, duration)
     },
     [message],

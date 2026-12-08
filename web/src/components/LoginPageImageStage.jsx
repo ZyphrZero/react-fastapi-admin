@@ -93,9 +93,9 @@ const LoginPageImageStageInner = ({
   }
 
   const handleImageError = (event) => {
-    if (event.currentTarget.src !== defaultLoginPageImage) {
-      event.currentTarget.src = defaultLoginPageImage
+    if (!fallbackActive) {
       setFallbackActive(true)
+      event.currentTarget.src = defaultLoginPageImage
     }
   }
 

@@ -10,6 +10,8 @@ import { useNavigate } from 'react-router-dom'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { findFirstAccessiblePath } from '@/utils/permission'
+import { getStoredMenus, getStoredUserInfo } from '@/utils/session'
 
 const errorConfig = {
   403: {
@@ -44,6 +46,12 @@ const ErrorPage = ({ type = '404', title, subTitle, showReload = false }) => {
   const config = errorConfig[type] || errorConfig[404]
   const Icon = config.icon
 
+  const handleGoHome = () => {
+    const userInfo = getStoredUserInfo()
+    const target = userInfo?.is_superuser ? '/dashboard' : findFirstAccessiblePath(getStoredMenus())
+    navigate(target)
+  }
+
   return (
     <div className="flex min-h-[60vh] items-center justify-center">
       <Card className="w-full max-w-lg">
@@ -55,7 +63,7 @@ const ErrorPage = ({ type = '404', title, subTitle, showReload = false }) => {
           <CardDescription>{subTitle || config.subTitle}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center justify-center gap-2">
-          <Button onClick={() => navigate('/dashboard')}>
+          <Button onClick={handleGoHome}>
             <HomeIcon data-icon="inline-start" />
             返回首页
           </Button>

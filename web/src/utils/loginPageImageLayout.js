@@ -100,11 +100,28 @@ export const getLoginPageImagePositionPercentFromOffset = (
   return roundTo(clamp((offset / availableSpace) * 100, 0, 100))
 }
 
+const UNSAFE_CSS_URL_CHARS = /[\s"'()\\<>]/
+
+export const sanitizeImageUrl = (src) => {
+  if (!src || typeof src !== 'string') {
+    return ''
+  }
+  const trimmed = src.trim()
+  if (!trimmed || UNSAFE_CSS_URL_CHARS.test(trimmed)) {
+    return ''
+  }
+  if (/^(?:https?:\/\/|blob:|\/)/i.test(trimmed)) {
+    return trimmed
+  }
+  return ''
+}
+
 export const buildLoginPageImageRepeatStyle = (src, { zoom, positionX, positionY } = {}) => {
   const normalized = normalizeLoginPageImageTransform({ zoom, positionX, positionY })
+  const safeSrc = sanitizeImageUrl(src)
 
   return {
-    backgroundImage: `url("${src}")`,
+    backgroundImage: safeSrc ? `url("${safeSrc}")` : undefined,
     backgroundPosition: `${normalized.positionX}% ${normalized.positionY}%`,
     backgroundRepeat: 'repeat',
     backgroundSize: `${Math.max(48, Math.round(160 * normalized.zoom))}px auto`,

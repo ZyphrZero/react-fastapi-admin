@@ -207,7 +207,7 @@ const SystemSettings = () => {
         log_max_file_size: loggingData.log_max_file_size || defaultLoggingValues.log_max_file_size,
         log_enable_access_log:
           loggingData.log_enable_access_log ?? defaultLoggingValues.log_enable_access_log,
-        access_log_requires_restart: loggingData.access_log_requires_restart ?? true,
+        access_log_requires_restart: loggingData.access_log_requires_restart ?? false,
       }
 
       const nextSecurity = {
@@ -243,7 +243,8 @@ const SystemSettings = () => {
         local_upload_dir: storageData.local_upload_dir || defaultStorageValues.local_upload_dir,
         local_full_url: storageData.local_full_url || '',
         oss_access_key_id: storageData.oss_access_key_id || '',
-        oss_access_key_secret: storageData.oss_access_key_secret || '',
+        oss_access_key_secret: '',
+        oss_access_key_secret_configured: Boolean(storageData.oss_access_key_secret_configured),
         oss_bucket_name: storageData.oss_bucket_name || '',
         oss_endpoint: storageData.oss_endpoint || '',
         oss_bucket_domain: storageData.oss_bucket_domain || '',
@@ -542,7 +543,7 @@ const SystemSettings = () => {
         log_rotation: data.log_rotation || payload.log_rotation,
         log_max_file_size: data.log_max_file_size || payload.log_max_file_size,
         log_enable_access_log: Boolean(data.log_enable_access_log),
-        access_log_requires_restart: data.access_log_requires_restart ?? true,
+        access_log_requires_restart: data.access_log_requires_restart ?? false,
       }
       setLoggingValues(nextSaved)
       setSavedLoggingValues(nextSaved)
@@ -626,7 +627,8 @@ const SystemSettings = () => {
 
     setSavingSection('storage')
     try {
-      const payload = { ...storageValues, provider }
+      const { oss_access_key_secret_configured: _configured, ...restStorage } = storageValues
+      const payload = { ...restStorage, provider }
       const response = await api.systemSettings.updateStorageSettings(payload)
       const data = response.data || payload
 
@@ -635,7 +637,10 @@ const SystemSettings = () => {
         local_upload_dir: data.local_upload_dir || defaultStorageValues.local_upload_dir,
         local_full_url: data.local_full_url || '',
         oss_access_key_id: data.oss_access_key_id || '',
-        oss_access_key_secret: data.oss_access_key_secret || '',
+        oss_access_key_secret: '',
+        oss_access_key_secret_configured: Boolean(
+          data.oss_access_key_secret_configured ?? Boolean(payload.oss_access_key_secret),
+        ),
         oss_bucket_name: data.oss_bucket_name || '',
         oss_endpoint: data.oss_endpoint || '',
         oss_bucket_domain: data.oss_bucket_domain || '',

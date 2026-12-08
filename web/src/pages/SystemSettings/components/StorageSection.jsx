@@ -146,15 +146,18 @@ const StorageSection = ({ values, errors, onFieldChange }) => {
             <FieldGroup className="grid gap-4 sm:grid-cols-2">
               {ossFieldConfig.map((field) => {
                 const isSecret = field.type === 'password'
+                const secretConfigured = Boolean(values.oss_access_key_secret_configured)
                 const isRequired =
-                  field.key === 'oss_upload_dir' ||
-                  (provider === 'oss' &&
-                    [
-                      'oss_access_key_id',
-                      'oss_access_key_secret',
-                      'oss_bucket_name',
-                      'oss_endpoint',
-                    ].includes(field.key))
+                  provider === 'oss' &&
+                  (field.key === 'oss_upload_dir' ||
+                    field.key === 'oss_access_key_id' ||
+                    field.key === 'oss_bucket_name' ||
+                    field.key === 'oss_endpoint' ||
+                    (field.key === 'oss_access_key_secret' && !secretConfigured))
+                const placeholder =
+                  isSecret && secretConfigured
+                    ? '已安全保存密钥（留空则保持不变）'
+                    : field.placeholder
 
                 return (
                   <Field
@@ -172,7 +175,7 @@ const StorageSection = ({ values, errors, onFieldChange }) => {
                         disabled={provider !== 'oss'}
                         required={isRequired}
                         value={values[field.key]}
-                        placeholder={field.placeholder}
+                        placeholder={placeholder}
                         className={isSecret ? 'pr-10' : undefined}
                         onChange={(event) => onFieldChange(field.key, event.target.value)}
                         aria-invalid={Boolean(errors[field.key])}

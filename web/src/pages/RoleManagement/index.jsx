@@ -633,7 +633,8 @@ const RoleManagement = () => {
       await api.roles.delete({ role_id: deleteTarget.id })
       showSuccess('角色删除成功')
       setDeleteTarget(null)
-      await fetchRoles(currentPage, pageSize, searchParams)
+      const nextPage = roles.length <= 1 && currentPage > 1 ? currentPage - 1 : currentPage
+      await fetchRoles(nextPage, pageSize, searchParams)
     } catch (error) {
       handleBusinessError(error, '角色删除失败')
     }
