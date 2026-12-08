@@ -701,7 +701,7 @@ const SystemSettings = () => {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-[232px_minmax(0,1fr)]">
-        <aside className="lg:sticky lg:top-32 lg:self-start">
+        <aside className="lg:sticky lg:top-28 lg:self-start">
           <nav
             aria-label="系统设置分组"
             className="flex gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0"

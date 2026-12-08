@@ -1,21 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  ActivityIcon,
-  ShieldCheckIcon,
-  UsersIcon,
-  WaypointsIcon,
-  WebhookIcon,
-} from 'lucide-react'
+import { ActivityIcon, ShieldCheckIcon, UsersIcon, WaypointsIcon, WebhookIcon } from 'lucide-react'
 
 import api from '@/api'
 import { Badge } from '@/components/ui/badge'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   EChart,
   createLinearGradient,
@@ -23,13 +11,7 @@ import {
   resolveCssColor,
   useChartThemeMode,
 } from '@/components/ui/chart'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
   Table,
@@ -328,8 +310,12 @@ const TrendLineChart = ({ items }) => {
         </div>
         <div className="rounded-xl border bg-muted/20 p-3">
           <div className="text-xs text-muted-foreground">峰值日期</div>
-          <div className="mt-1 text-2xl font-semibold">{peakItem ? formatShortDateLabel(peakItem.date) : '--'}</div>
-          <div className="text-xs text-muted-foreground">{peakItem ? `${peakItem.count} 次操作` : '暂无数据'}</div>
+          <div className="mt-1 text-2xl font-semibold">
+            {peakItem ? formatShortDateLabel(peakItem.date) : '--'}
+          </div>
+          <div className="text-xs text-muted-foreground">
+            {peakItem ? `${peakItem.count} 次操作` : '暂无数据'}
+          </div>
         </div>
       </div>
 
@@ -386,7 +372,9 @@ const DistributionChart = ({
           if (!point) return ''
           const rawItem = resolvedItems[point.dataIndex]
           const fullLabel = escapeChartHtml(rawItem?.label || '--')
-          const detail = escapeChartHtml(`${rawItem?.count ?? 0} ${countSuffix} · 占比 ${rawItem?.share ?? 0}%`)
+          const detail = escapeChartHtml(
+            `${rawItem?.count ?? 0} ${countSuffix} · 占比 ${rawItem?.share ?? 0}%`,
+          )
           return (
             `<div style="min-width:128px;display:grid;gap:4px;">` +
             `<div style="font-weight:500;">${fullLabel}</div>` +
@@ -500,7 +488,8 @@ const Dashboard = () => {
     color: statusDistributionStyleMap[item.key]?.color || 'var(--color-chart-2)',
   }))
   const environment = system.environment || 'unknown'
-  const environmentVariant = String(environment).toLowerCase() === 'prod' ? 'destructive' : 'secondary'
+  const environmentVariant =
+    String(environment).toLowerCase() === 'prod' ? 'destructive' : 'secondary'
   const chartActivityTotal = moduleActivity.reduce((sum, item) => sum + item.count, 0)
 
   const statistics = [
@@ -542,7 +531,9 @@ const Dashboard = () => {
     <div className="flex flex-col gap-5">
       <section className="flex flex-col gap-4 border-b pb-5 md:flex-row md:items-end md:justify-between">
         <div className="flex flex-col gap-2">
-          <h1 className="text-2xl font-semibold tracking-tight">{system.app_title || 'React FastAPI Admin'}</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {system.app_title || 'React FastAPI Admin'}
+          </h1>
           <p className="text-sm text-muted-foreground">
             系统概览、运行状态、分布图表和最近操作都集中在这里，便于快速判断当前活跃度。
           </p>
@@ -603,7 +594,11 @@ const Dashboard = () => {
             <div className="flex items-center justify-between gap-3">
               <div className="flex flex-col gap-1">
                 <CardTitle>模块活跃分布</CardTitle>
-                <CardDescription>{chartActivityTotal ? `最近 7 天共 ${chartActivityTotal} 条审计记录` : '最近一周模块热度'}</CardDescription>
+                <CardDescription>
+                  {chartActivityTotal
+                    ? `最近 7 天共 ${chartActivityTotal} 条审计记录`
+                    : '最近一周模块热度'}
+                </CardDescription>
               </div>
               <div className="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground">
                 <WebhookIcon />
@@ -682,7 +677,9 @@ const Dashboard = () => {
                       </Badge>
                     </TableCell>
                     <TableCell>{activity.response_time || 0} ms</TableCell>
-                    <TableCell className="text-muted-foreground">{activity.created_at || '-'}</TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {activity.created_at || '-'}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -694,7 +691,9 @@ const Dashboard = () => {
                   <ActivityIcon />
                 </EmptyMedia>
                 <EmptyTitle>暂无操作记录</EmptyTitle>
-                <EmptyDescription>最近活动列表为空，说明当前环境还没有新的审计数据。</EmptyDescription>
+                <EmptyDescription>
+                  最近活动列表为空，说明当前环境还没有新的审计数据。
+                </EmptyDescription>
               </EmptyHeader>
             </Empty>
           )}

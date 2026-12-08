@@ -2,7 +2,14 @@ import { useMemo, useRef, useState } from 'react'
 
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 const cropSize = 280
 const outputSize = 512
@@ -62,14 +69,18 @@ const getInitialOffset = (imageSize, scale) => {
 
 const canvasToBlob = (canvas, type, quality) =>
   new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) {
-        resolve(blob)
-        return
-      }
+    canvas.toBlob(
+      (blob) => {
+        if (blob) {
+          resolve(blob)
+          return
+        }
 
-      reject(new Error('无法生成头像文件'))
-    }, type, quality)
+        reject(new Error('无法生成头像文件'))
+      },
+      type,
+      quality,
+    )
   })
 
 const AvatarEditorDialog = ({
@@ -238,7 +249,9 @@ const AvatarEditorDialog = ({
       <DialogContent className="max-w-[calc(100%-2rem)] p-0 sm:max-w-3xl">
         <DialogHeader className="px-6 pt-6">
           <DialogTitle>编辑头像</DialogTitle>
-          <DialogDescription>拖动图片调整裁剪区域，保存时会自动转换为更小的 WebP 头像。</DialogDescription>
+          <DialogDescription>
+            拖动图片调整裁剪区域，保存时会自动转换为更小的 WebP 头像。
+          </DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-6 px-6 pb-6 lg:grid-cols-[minmax(0,1fr)_15rem]">
@@ -265,14 +278,23 @@ const AvatarEditorDialog = ({
                   transformOrigin: 'top left',
                 }}
               />
-              <svg className="pointer-events-none absolute inset-0 size-full" viewBox={`0 0 ${cropSize} ${cropSize}`} aria-hidden="true">
+              <svg
+                className="pointer-events-none absolute inset-0 size-full"
+                viewBox={`0 0 ${cropSize} ${cropSize}`}
+                aria-hidden="true"
+              >
                 <defs>
                   <mask id="avatar-editor-mask">
                     <rect width={cropSize} height={cropSize} fill="white" />
                     <circle cx={cropSize / 2} cy={cropSize / 2} r={cropCircleRadius} fill="black" />
                   </mask>
                 </defs>
-                <rect width={cropSize} height={cropSize} fill="rgba(15, 23, 42, 0.34)" mask="url(#avatar-editor-mask)" />
+                <rect
+                  width={cropSize}
+                  height={cropSize}
+                  fill="rgba(15, 23, 42, 0.34)"
+                  mask="url(#avatar-editor-mask)"
+                />
                 <circle
                   cx={cropSize / 2}
                   cy={cropSize / 2}
@@ -339,7 +361,12 @@ const AvatarEditorDialog = ({
         </div>
 
         <DialogFooter className="mx-0 mb-0 rounded-b-xl px-6 py-4">
-          <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={submitting}
+            onClick={() => onOpenChange(false)}
+          >
             取消
           </Button>
           <Button type="button" disabled={submitting} onClick={() => void handleConfirm()}>

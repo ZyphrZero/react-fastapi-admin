@@ -29,7 +29,7 @@ const LoginPageImageStageInner = ({
   const currentSrc = fallbackActive ? defaultLoginPageImage : resolvedSrc
   const transform = useMemo(
     () => normalizeLoginPageImageTransform({ zoom, positionX, positionY }),
-    [positionX, positionY, zoom]
+    [positionX, positionY, zoom],
   )
   const imageLayout = useMemo(
     () =>
@@ -43,7 +43,16 @@ const LoginPageImageStageInner = ({
         positionX: transform.positionX,
         positionY: transform.positionY,
       }),
-    [frameSize.height, frameSize.width, imageSize.height, imageSize.width, mode, transform.positionX, transform.positionY, transform.zoom]
+    [
+      frameSize.height,
+      frameSize.width,
+      imageSize.height,
+      imageSize.width,
+      mode,
+      transform.positionX,
+      transform.positionY,
+      transform.zoom,
+    ],
   )
 
   useEffect(() => {
@@ -58,7 +67,7 @@ const LoginPageImageStageInner = ({
       setFrameSize((current) =>
         current.width === nextWidth && current.height === nextHeight
           ? current
-          : { width: nextWidth, height: nextHeight }
+          : { width: nextWidth, height: nextHeight },
       )
     }
 
@@ -77,7 +86,9 @@ const LoginPageImageStageInner = ({
     }
 
     setImageSize((current) =>
-      current.width === nextImageSize.width && current.height === nextImageSize.height ? current : nextImageSize
+      current.width === nextImageSize.width && current.height === nextImageSize.height
+        ? current
+        : nextImageSize,
     )
   }
 
@@ -113,7 +124,7 @@ const LoginPageImageStageInner = ({
       className={cn(
         'flex w-full max-w-[30rem] items-center justify-center',
         fillParent ? 'h-full max-w-none min-h-0' : undefined,
-        className
+        className,
       )}
     >
       <div
@@ -121,12 +132,10 @@ const LoginPageImageStageInner = ({
         className={cn(
           'flex w-full items-center justify-center overflow-hidden rounded-[1.8rem]',
           fillParent ? 'relative h-full min-h-0' : 'aspect-[16/10]',
-          frameClassName
+          frameClassName,
         )}
         style={
-          mode === 'repeat'
-            ? buildLoginPageImageRepeatStyle(currentSrc, transform)
-            : undefined
+          mode === 'repeat' ? buildLoginPageImageRepeatStyle(currentSrc, transform) : undefined
         }
       >
         {mode !== 'repeat' ? (

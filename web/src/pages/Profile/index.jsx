@@ -282,7 +282,10 @@ const Profile = () => {
       formData.append('nickname', profileValues.nickname.trim())
       formData.append('email', profileValues.email.trim())
       formData.append('phone', profileValues.phone.trim())
-      formData.append('avatar_mode', pendingAvatarFile ? 'replace' : (profileValues.avatar.trim() ? 'keep' : 'remove'))
+      formData.append(
+        'avatar_mode',
+        pendingAvatarFile ? 'replace' : profileValues.avatar.trim() ? 'keep' : 'remove',
+      )
       if (pendingAvatarFile) {
         formData.append('avatar_file', pendingAvatarFile)
       }
@@ -351,7 +354,10 @@ const Profile = () => {
       }, 1500)
     } catch (error) {
       handleBusinessError(error, '密码修改失败，请重试', (standardError) => {
-        if (standardError.message.includes('旧密码') || standardError.message.includes('密码验证')) {
+        if (
+          standardError.message.includes('旧密码') ||
+          standardError.message.includes('密码验证')
+        ) {
           showWarning('当前密码输入错误，请重新输入')
         } else {
           message.error(standardError.message)
@@ -368,7 +374,10 @@ const Profile = () => {
       <section className="flex flex-col gap-3 border-b pb-5 md:flex-row md:items-center md:justify-between">
         <div className="flex items-center gap-4">
           <Avatar size="lg" className="size-14">
-            <AvatarImage src={avatarPreviewUrl} alt={userInfo.nickname || userInfo.username || '用户头像'} />
+            <AvatarImage
+              src={avatarPreviewUrl}
+              alt={userInfo.nickname || userInfo.username || '用户头像'}
+            />
             <AvatarFallback>{getUserInitials(userInfo)}</AvatarFallback>
           </Avatar>
           <div>
@@ -419,12 +428,19 @@ const Profile = () => {
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center gap-4">
               <Avatar size="lg" className="size-16">
-                <AvatarImage src={avatarPreviewUrl} alt={userInfo.nickname || userInfo.username || '用户头像'} />
+                <AvatarImage
+                  src={avatarPreviewUrl}
+                  alt={userInfo.nickname || userInfo.username || '用户头像'}
+                />
                 <AvatarFallback>{getUserInitials(userInfo)}</AvatarFallback>
               </Avatar>
               <div className="flex flex-col gap-1">
-                <div className="text-base font-medium">{userInfo.nickname || userInfo.username || '未设置'}</div>
-                <div className="text-sm text-muted-foreground">@{userInfo.username || '未设置'}</div>
+                <div className="text-base font-medium">
+                  {userInfo.nickname || userInfo.username || '未设置'}
+                </div>
+                <div className="text-sm text-muted-foreground">
+                  @{userInfo.username || '未设置'}
+                </div>
               </div>
             </div>
 
@@ -478,17 +494,27 @@ const Profile = () => {
                   <div className="flex flex-col gap-4 rounded-lg border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-4">
                       <Avatar size="lg" className="size-20">
-                        <AvatarImage src={avatarPreviewUrl} alt={userInfo.nickname || userInfo.username || '用户头像'} />
+                        <AvatarImage
+                          src={avatarPreviewUrl}
+                          alt={userInfo.nickname || userInfo.username || '用户头像'}
+                        />
                         <AvatarFallback>{getUserInitials(userInfo)}</AvatarFallback>
                       </Avatar>
                       <div className="flex flex-col gap-1">
                         <div className="text-sm font-medium">头像设置</div>
-                        <div className="text-sm text-muted-foreground">支持 JPG、PNG、GIF、WebP，大小不超过 10MB</div>
+                        <div className="text-sm text-muted-foreground">
+                          支持 JPG、PNG、GIF、WebP，大小不超过 10MB
+                        </div>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      <Button type="button" variant="outline" disabled={avatarEditorOpen || loading} onClick={triggerAvatarUpload}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={avatarEditorOpen || loading}
+                        onClick={triggerAvatarUpload}
+                      >
                         <UploadIcon data-icon="inline-start" />
                         选择头像
                       </Button>
@@ -541,7 +567,9 @@ const Profile = () => {
                         autoComplete="tel"
                         maxLength={11}
                         value={profileValues.phone}
-                        onChange={(event) => updateProfileValue('phone', event.target.value.replace(/[^\d]/g, ''))}
+                        onChange={(event) =>
+                          updateProfileValue('phone', event.target.value.replace(/[^\d]/g, ''))
+                        }
                         aria-invalid={Boolean(profileErrors.phone)}
                       />
                       <FieldError>{profileErrors.phone}</FieldError>
@@ -578,7 +606,9 @@ const Profile = () => {
                   />
                   <FieldGroup>
                     <Field data-invalid={Boolean(passwordErrors.oldPassword)}>
-                      <FieldLabel htmlFor="old-password" required>当前密码</FieldLabel>
+                      <FieldLabel htmlFor="old-password" required>
+                        当前密码
+                      </FieldLabel>
                       <Input
                         id="old-password"
                         name="current-password"
@@ -593,7 +623,9 @@ const Profile = () => {
                     </Field>
 
                     <Field data-invalid={Boolean(passwordErrors.newPassword)}>
-                      <FieldLabel htmlFor="new-password" required>新密码</FieldLabel>
+                      <FieldLabel htmlFor="new-password" required>
+                        新密码
+                      </FieldLabel>
                       <Input
                         id="new-password"
                         name="new-password"
@@ -615,7 +647,9 @@ const Profile = () => {
                     />
 
                     <Field data-invalid={Boolean(passwordErrors.confirmPassword)}>
-                      <FieldLabel htmlFor="confirm-password" required>确认新密码</FieldLabel>
+                      <FieldLabel htmlFor="confirm-password" required>
+                        确认新密码
+                      </FieldLabel>
                       <Input
                         id="confirm-password"
                         name="confirm-new-password"
@@ -623,7 +657,9 @@ const Profile = () => {
                         required
                         autoComplete="new-password"
                         value={passwordValues.confirmPassword}
-                        onChange={(event) => updatePasswordValue('confirmPassword', event.target.value)}
+                        onChange={(event) =>
+                          updatePasswordValue('confirmPassword', event.target.value)
+                        }
                         aria-invalid={Boolean(passwordErrors.confirmPassword)}
                       />
                       <FieldError>{passwordErrors.confirmPassword}</FieldError>

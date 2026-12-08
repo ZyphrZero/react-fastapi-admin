@@ -10,7 +10,12 @@ const indicatorToneMap = {
   weak: 'text-red-600',
 }
 
-const PasswordStrengthIndicator = ({ password, policy, onStrengthChange, showSuggestions = true }) => {
+const PasswordStrengthIndicator = ({
+  password,
+  policy,
+  onStrengthChange,
+  showSuggestions = true,
+}) => {
   const strength = useMemo(() => checkPasswordStrength(password || '', policy), [password, policy])
   const passwordChecks = useMemo(() => getPasswordChecks(policy), [policy])
 
@@ -21,9 +26,13 @@ const PasswordStrengthIndicator = ({ password, policy, onStrengthChange, showSug
   const headline = !password
     ? { icon: <InfoIcon className="size-4 text-muted-foreground" />, text: '请输入密码' }
     : {
-        icon: strength.passedAll
-          ? <CheckCircle2Icon className="size-4 text-green-600" />
-          : <InfoIcon className={`size-4 ${indicatorToneMap[strength.level] || 'text-muted-foreground'}`} />,
+        icon: strength.passedAll ? (
+          <CheckCircle2Icon className="size-4 text-green-600" />
+        ) : (
+          <InfoIcon
+            className={`size-4 ${indicatorToneMap[strength.level] || 'text-muted-foreground'}`}
+          />
+        ),
         text: `密码强度：${strength.levelText} (${strength.score} 分)`,
       }
 
@@ -51,7 +60,11 @@ const PasswordStrengthIndicator = ({ password, policy, onStrengthChange, showSug
                   key={item.key}
                   className={`flex items-center gap-2 text-xs ${passed ? 'text-green-600' : 'text-red-600'}`}
                 >
-                  {passed ? <CheckCircle2Icon className="size-3.5" /> : <XCircleIcon className="size-3.5" />}
+                  {passed ? (
+                    <CheckCircle2Icon className="size-3.5" />
+                  ) : (
+                    <XCircleIcon className="size-3.5" />
+                  )}
                   <span className={passed ? 'line-through' : ''}>{item.text}</span>
                 </div>
               )

@@ -57,12 +57,7 @@ const buildNextDateFromTime = (timeValue, sourceDate) => {
   return nextDate
 }
 
-const DateTimePicker = ({
-  value,
-  onChange,
-  placeholder = '选择日期时间',
-  className,
-}) => {
+const DateTimePicker = ({ value, onChange, placeholder = '选择日期时间', className }) => {
   const selectedDate = parseDateTimeValue(value)
   const hourValue = selectedDate ? format(selectedDate, 'HH') : '00'
   const minuteValue = selectedDate ? format(selectedDate, 'mm') : '00'

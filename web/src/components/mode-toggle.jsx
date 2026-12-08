@@ -37,7 +37,7 @@ const resolvedThemeLabelMap = {
   dark: '深色',
 }
 
-export function ModeToggle({ className }) {
+export function ModeToggle({ className, variant = 'outline', size = 'icon' }) {
   const { theme, resolvedTheme, setTheme } = useTheme()
   const triggerRef = useRef(null)
 
@@ -60,7 +60,12 @@ export function ModeToggle({ className }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button ref={triggerRef} variant="outline" size="icon" className={cn('relative rounded-full', className)}>
+        <Button
+          ref={triggerRef}
+          variant={variant}
+          size={size}
+          className={cn('relative rounded-full', className)}
+        >
           <SunIcon className="scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90" />
           <MoonStarIcon className="absolute scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0" />
           <span className="sr-only">切换界面主题</span>

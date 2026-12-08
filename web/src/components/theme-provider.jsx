@@ -1,4 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 
 const THEME_VALUES = ['light', 'dark', 'system']
 const THEME_TRANSITION_MAX_ELEMENTS = 2500
@@ -53,10 +62,14 @@ const shouldAnimateThemeTransition = () => {
   }
 
   const root = window.document.getElementById('root')
-  const elementCount = root?.getElementsByTagName('*').length ?? window.document.getElementsByTagName('*').length
+  const elementCount =
+    root?.getElementsByTagName('*').length ?? window.document.getElementsByTagName('*').length
   const tableRowCount = root?.querySelectorAll('[data-slot="table-row"]').length ?? 0
 
-  return elementCount <= THEME_TRANSITION_MAX_ELEMENTS && tableRowCount <= THEME_TRANSITION_MAX_TABLE_ROWS
+  return (
+    elementCount <= THEME_TRANSITION_MAX_ELEMENTS &&
+    tableRowCount <= THEME_TRANSITION_MAX_TABLE_ROWS
+  )
 }
 
 const getThemeTransitionRadius = (x, y) => {
@@ -66,11 +79,7 @@ const getThemeTransitionRadius = (x, y) => {
   return Math.hypot(maxHorizontalDistance, maxVerticalDistance)
 }
 
-export function ThemeProvider({
-  children,
-  defaultTheme = 'system',
-  storageKey = 'vite-ui-theme',
-}) {
+export function ThemeProvider({ children, defaultTheme = 'system', storageKey = 'vite-ui-theme' }) {
   const [theme, setThemeState] = useState(() => {
     const storedTheme = window.localStorage.getItem(storageKey)
     return normalizeTheme(storedTheme, defaultTheme)
@@ -127,14 +136,17 @@ export function ThemeProvider({
     applyResolvedTheme(resolvedTheme)
   }, [applyResolvedTheme, resolvedTheme])
 
-  const setTheme = useCallback((nextTheme, options = {}) => {
-    const normalizedTheme = normalizeTheme(nextTheme, defaultTheme)
-    const nextResolvedTheme = normalizedTheme === 'system' ? getSystemTheme() : normalizedTheme
+  const setTheme = useCallback(
+    (nextTheme, options = {}) => {
+      const normalizedTheme = normalizeTheme(nextTheme, defaultTheme)
+      const nextResolvedTheme = normalizedTheme === 'system' ? getSystemTheme() : normalizedTheme
 
-    window.localStorage.setItem(storageKey, normalizedTheme)
-    applyResolvedTheme(nextResolvedTheme, options.origin ?? null)
-    setThemeState(normalizedTheme)
-  }, [applyResolvedTheme, defaultTheme, storageKey])
+      window.localStorage.setItem(storageKey, normalizedTheme)
+      applyResolvedTheme(nextResolvedTheme, options.origin ?? null)
+      setThemeState(normalizedTheme)
+    },
+    [applyResolvedTheme, defaultTheme, storageKey],
+  )
 
   const value = useMemo(
     () => ({

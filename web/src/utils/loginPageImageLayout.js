@@ -19,9 +19,27 @@ export const normalizeLoginPageImageTransform = (value = {}) => {
   const positionY = Number(value.positionY)
 
   return {
-    zoom: roundTo(clamp(Number.isFinite(zoom) ? zoom : LOGIN_PAGE_IMAGE_DEFAULT_TRANSFORM.zoom, LOGIN_PAGE_IMAGE_MIN_ZOOM, LOGIN_PAGE_IMAGE_MAX_ZOOM)),
-    positionX: roundTo(clamp(Number.isFinite(positionX) ? positionX : LOGIN_PAGE_IMAGE_DEFAULT_TRANSFORM.positionX, 0, 100)),
-    positionY: roundTo(clamp(Number.isFinite(positionY) ? positionY : LOGIN_PAGE_IMAGE_DEFAULT_TRANSFORM.positionY, 0, 100)),
+    zoom: roundTo(
+      clamp(
+        Number.isFinite(zoom) ? zoom : LOGIN_PAGE_IMAGE_DEFAULT_TRANSFORM.zoom,
+        LOGIN_PAGE_IMAGE_MIN_ZOOM,
+        LOGIN_PAGE_IMAGE_MAX_ZOOM,
+      ),
+    ),
+    positionX: roundTo(
+      clamp(
+        Number.isFinite(positionX) ? positionX : LOGIN_PAGE_IMAGE_DEFAULT_TRANSFORM.positionX,
+        0,
+        100,
+      ),
+    ),
+    positionY: roundTo(
+      clamp(
+        Number.isFinite(positionY) ? positionY : LOGIN_PAGE_IMAGE_DEFAULT_TRANSFORM.positionY,
+        0,
+        100,
+      ),
+    ),
   }
 }
 
@@ -70,7 +88,11 @@ export const getLoginPageImageLayout = ({
   }
 }
 
-export const getLoginPageImagePositionPercentFromOffset = (offset, availableSpace, fallback = 50) => {
+export const getLoginPageImagePositionPercentFromOffset = (
+  offset,
+  availableSpace,
+  fallback = 50,
+) => {
   if (!Number.isFinite(availableSpace) || Math.abs(availableSpace) < 0.0001) {
     return fallback
   }

@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronsUpDownIcon, Edit3Icon, KeyRoundIcon, PlusIcon, SearchIcon, Trash2Icon, UserIcon, XIcon } from 'lucide-react'
+import {
+  ChevronsUpDownIcon,
+  Edit3Icon,
+  KeyRoundIcon,
+  PlusIcon,
+  SearchIcon,
+  Trash2Icon,
+  UserIcon,
+  XIcon,
+} from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 
 import api from '@/api'
@@ -36,7 +45,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { usePasswordPolicy } from '@/hooks/usePasswordPolicy'
 import { validatePasswordAgainstPolicy } from '@/utils/passwordStrength'
@@ -443,7 +459,9 @@ const UserManagement = () => {
                       {user.is_superuser ? <Badge>超级管理员</Badge> : null}
                     </div>
                   </TableCell>
-                  <TableCell>{user.created_at ? new Date(user.created_at).toLocaleString('zh-CN') : '-'}</TableCell>
+                  <TableCell>
+                    {user.created_at ? new Date(user.created_at).toLocaleString('zh-CN') : '-'}
+                  </TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-2">
                       <Button variant="outline" size="icon-sm" onClick={() => openModal(user)}>
@@ -459,7 +477,11 @@ const UserManagement = () => {
                         <KeyRoundIcon />
                         <span className="sr-only">重置密码</span>
                       </Button>
-                      <Button variant="destructive" size="icon-sm" onClick={() => setDeleteTarget(user)}>
+                      <Button
+                        variant="destructive"
+                        size="icon-sm"
+                        onClick={() => setDeleteTarget(user)}
+                      >
                         <Trash2Icon />
                         <span className="sr-only">删除</span>
                       </Button>
@@ -476,7 +498,10 @@ const UserManagement = () => {
             第 {currentPage} / {totalPages} 页，共 {total} 条
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Select value={String(pageSize)} onValueChange={(value) => void handlePageChange(1, Number(value))}>
+            <Select
+              value={String(pageSize)}
+              onValueChange={(value) => void handlePageChange(1, Number(value))}
+            >
               <SelectTrigger className="w-28">
                 <SelectValue />
               </SelectTrigger>
@@ -490,10 +515,18 @@ const UserManagement = () => {
                 </SelectGroup>
               </SelectContent>
             </Select>
-            <Button variant="outline" disabled={currentPage <= 1 || loading} onClick={() => void handlePageChange(currentPage - 1)}>
+            <Button
+              variant="outline"
+              disabled={currentPage <= 1 || loading}
+              onClick={() => void handlePageChange(currentPage - 1)}
+            >
               上一页
             </Button>
-            <Button variant="outline" disabled={currentPage >= totalPages || loading} onClick={() => void handlePageChange(currentPage + 1)}>
+            <Button
+              variant="outline"
+              disabled={currentPage >= totalPages || loading}
+              onClick={() => void handlePageChange(currentPage + 1)}
+            >
               下一页
             </Button>
           </div>
@@ -513,7 +546,9 @@ const UserManagement = () => {
           <form className="flex flex-col gap-4" onSubmit={handleSaveUser}>
             <FieldGroup className="grid gap-4 md:grid-cols-2">
               <Field data-invalid={Boolean(modalErrors.username)}>
-                <FieldLabel htmlFor="modal-username" required>用户名</FieldLabel>
+                <FieldLabel htmlFor="modal-username" required>
+                  用户名
+                </FieldLabel>
                 <Input
                   id="modal-username"
                   name="username"
@@ -540,7 +575,9 @@ const UserManagement = () => {
 
             <FieldGroup className="grid gap-4 md:grid-cols-2">
               <Field data-invalid={Boolean(modalErrors.email)}>
-                <FieldLabel htmlFor="modal-email" required={!editingUser}>邮箱</FieldLabel>
+                <FieldLabel htmlFor="modal-email" required={!editingUser}>
+                  邮箱
+                </FieldLabel>
                 <Input
                   id="modal-email"
                   name="email"
@@ -560,7 +597,9 @@ const UserManagement = () => {
                   name="tel"
                   autoComplete="tel"
                   value={modalValues.phone}
-                  onChange={(event) => updateModalField('phone', event.target.value.replace(/[^\d]/g, ''))}
+                  onChange={(event) =>
+                    updateModalField('phone', event.target.value.replace(/[^\d]/g, ''))
+                  }
                   aria-invalid={Boolean(modalErrors.phone)}
                 />
                 <FieldError>{modalErrors.phone}</FieldError>
@@ -571,7 +610,9 @@ const UserManagement = () => {
               <>
                 <FieldGroup className="grid gap-4 md:grid-cols-2">
                   <Field data-invalid={Boolean(modalErrors.password)}>
-                    <FieldLabel htmlFor="modal-password" required>密码</FieldLabel>
+                    <FieldLabel htmlFor="modal-password" required>
+                      密码
+                    </FieldLabel>
                     <Input
                       id="modal-password"
                       name="new-password"
@@ -585,7 +626,9 @@ const UserManagement = () => {
                     <FieldError>{modalErrors.password}</FieldError>
                   </Field>
                   <Field data-invalid={Boolean(modalErrors.confirmPassword)}>
-                    <FieldLabel htmlFor="modal-confirm-password" required>确认密码</FieldLabel>
+                    <FieldLabel htmlFor="modal-confirm-password" required>
+                      确认密码
+                    </FieldLabel>
                     <Input
                       id="modal-confirm-password"
                       name="confirm-new-password"
@@ -664,7 +707,10 @@ const UserManagement = () => {
                           <ChevronsUpDownIcon data-icon="inline-end" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]">
+                      <DropdownMenuContent
+                        align="start"
+                        className="w-[var(--radix-dropdown-menu-trigger-width)]"
+                      >
                         <DropdownMenuLabel>选择用户角色</DropdownMenuLabel>
                         <DropdownMenuSeparator />
                         <DropdownMenuGroup>
@@ -678,13 +724,17 @@ const UserManagement = () => {
                                   ...current,
                                   role_ids: checked
                                     ? [...current.role_ids, role.id]
-                                    : current.role_ids.filter((currentRoleId) => currentRoleId !== role.id),
+                                    : current.role_ids.filter(
+                                        (currentRoleId) => currentRoleId !== role.id,
+                                      ),
                                 }))
                               }}
                             >
                               <div className="flex min-w-0 flex-col gap-0.5">
                                 <span>{role.name}</span>
-                                <span className="truncate text-xs text-muted-foreground">{role.desc || '暂无描述'}</span>
+                                <span className="truncate text-xs text-muted-foreground">
+                                  {role.desc || '暂无描述'}
+                                </span>
                               </div>
                             </DropdownMenuCheckboxItem>
                           ))}
@@ -714,7 +764,10 @@ const UserManagement = () => {
               <Button type="button" variant="outline" onClick={() => closeModal(false)}>
                 取消
               </Button>
-              <Button type="submit" disabled={modalLoading || (!editingUser && passwordStrength?.score === 0)}>
+              <Button
+                type="submit"
+                disabled={modalLoading || (!editingUser && passwordStrength?.score === 0)}
+              >
                 {modalLoading ? '提交中...' : editingUser ? '更新' : '创建'}
               </Button>
             </DialogFooter>
@@ -726,7 +779,9 @@ const UserManagement = () => {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {resetPasswordTarget?.username ? `为 ${resetPasswordTarget.username} 设置新密码` : '设置新密码'}
+              {resetPasswordTarget?.username
+                ? `为 ${resetPasswordTarget.username} 设置新密码`
+                : '设置新密码'}
             </DialogTitle>
             <DialogDescription>请设置符合安全策略的新密码</DialogDescription>
           </DialogHeader>
@@ -743,17 +798,19 @@ const UserManagement = () => {
             />
             <FieldGroup>
               <Field data-invalid={Boolean(resetPasswordErrors.newPassword)}>
-                <FieldLabel htmlFor="reset-password" required>新密码</FieldLabel>
-              <Input
-                id="reset-password"
-                name="new-password"
-                type="password"
-                required
-                autoComplete="new-password"
-                value={resetPasswordValues.newPassword}
-                onChange={(event) => updateResetPasswordField('newPassword', event.target.value)}
-                aria-invalid={Boolean(resetPasswordErrors.newPassword)}
-              />
+                <FieldLabel htmlFor="reset-password" required>
+                  新密码
+                </FieldLabel>
+                <Input
+                  id="reset-password"
+                  name="new-password"
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={resetPasswordValues.newPassword}
+                  onChange={(event) => updateResetPasswordField('newPassword', event.target.value)}
+                  aria-invalid={Boolean(resetPasswordErrors.newPassword)}
+                />
                 <FieldError>{resetPasswordErrors.newPassword}</FieldError>
               </Field>
 
@@ -765,7 +822,9 @@ const UserManagement = () => {
               />
 
               <Field data-invalid={Boolean(resetPasswordErrors.confirmNewPassword)}>
-                <FieldLabel htmlFor="reset-confirm-password" required>确认新密码</FieldLabel>
+                <FieldLabel htmlFor="reset-confirm-password" required>
+                  确认新密码
+                </FieldLabel>
                 <Input
                   id="reset-confirm-password"
                   name="confirm-new-password"
@@ -773,7 +832,9 @@ const UserManagement = () => {
                   required
                   autoComplete="new-password"
                   value={resetPasswordValues.confirmNewPassword}
-                  onChange={(event) => updateResetPasswordField('confirmNewPassword', event.target.value)}
+                  onChange={(event) =>
+                    updateResetPasswordField('confirmNewPassword', event.target.value)
+                  }
                   aria-invalid={Boolean(resetPasswordErrors.confirmNewPassword)}
                 />
                 <FieldError>{resetPasswordErrors.confirmNewPassword}</FieldError>
@@ -798,7 +859,9 @@ const UserManagement = () => {
           if (!open) setDeleteTarget(null)
         }}
         title="确认删除用户？"
-        description={deleteTarget ? `删除用户 ${deleteTarget.username} 后无法恢复，请谨慎操作。` : ''}
+        description={
+          deleteTarget ? `删除用户 ${deleteTarget.username} 后无法恢复，请谨慎操作。` : ''
+        }
         confirmText="确认删除"
         destructive
         onConfirm={() => void handleDeleteUser()}
@@ -829,7 +892,9 @@ const UserManagement = () => {
                   id="user-search-username"
                   placeholder="例如 admin"
                   value={searchValues.username}
-                  onChange={(event) => setSearchValues((current) => ({ ...current, username: event.target.value }))}
+                  onChange={(event) =>
+                    setSearchValues((current) => ({ ...current, username: event.target.value }))
+                  }
                 />
               </Field>
               <Field>
@@ -838,7 +903,9 @@ const UserManagement = () => {
                   id="user-search-nickname"
                   placeholder="例如 管理员"
                   value={searchValues.nickname}
-                  onChange={(event) => setSearchValues((current) => ({ ...current, nickname: event.target.value }))}
+                  onChange={(event) =>
+                    setSearchValues((current) => ({ ...current, nickname: event.target.value }))
+                  }
                 />
               </Field>
               <div className="flex gap-2">

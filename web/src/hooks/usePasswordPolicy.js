@@ -9,7 +9,8 @@ export const usePasswordPolicy = () => {
   useEffect(() => {
     let active = true
 
-    api.auth.getPasswordPolicy()
+    api.auth
+      .getPasswordPolicy()
       .then((response) => {
         if (!active) {
           return

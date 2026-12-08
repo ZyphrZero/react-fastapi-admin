@@ -1,4 +1,11 @@
-import { AlertTriangleIcon, ArrowLeftIcon, HomeIcon, RefreshCcwIcon, ShieldAlertIcon, ServerCrashIcon } from 'lucide-react'
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  HomeIcon,
+  RefreshCcwIcon,
+  ShieldAlertIcon,
+  ServerCrashIcon,
+} from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 
 import { Button } from '@/components/ui/button'

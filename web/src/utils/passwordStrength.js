@@ -13,12 +13,17 @@ export const normalizePasswordPolicy = (policy = {}) => ({
 
 export const getPasswordChecks = (policy = {}) => {
   const normalizedPolicy = normalizePasswordPolicy(policy)
-  const checks = [{ key: 'length', text: `长度至少 ${normalizedPolicy.password_min_length} 个字符` }]
+  const checks = [
+    { key: 'length', text: `长度至少 ${normalizedPolicy.password_min_length} 个字符` },
+  ]
 
-  if (normalizedPolicy.password_require_uppercase) checks.push({ key: 'uppercase', text: '包含大写字母' })
-  if (normalizedPolicy.password_require_lowercase) checks.push({ key: 'lowercase', text: '包含小写字母' })
+  if (normalizedPolicy.password_require_uppercase)
+    checks.push({ key: 'uppercase', text: '包含大写字母' })
+  if (normalizedPolicy.password_require_lowercase)
+    checks.push({ key: 'lowercase', text: '包含小写字母' })
   if (normalizedPolicy.password_require_digits) checks.push({ key: 'digits', text: '包含数字' })
-  if (normalizedPolicy.password_require_special) checks.push({ key: 'special', text: '包含特殊字符' })
+  if (normalizedPolicy.password_require_special)
+    checks.push({ key: 'special', text: '包含特殊字符' })
 
   return checks
 }
@@ -30,10 +35,14 @@ export const validatePasswordAgainstPolicy = (password, policy = {}) => {
   if (password.length < normalizedPolicy.password_min_length) {
     return `密码长度不能少于 ${normalizedPolicy.password_min_length} 个字符`
   }
-  if (normalizedPolicy.password_require_uppercase && !/[A-Z]/.test(password)) return '密码必须包含至少一个大写字母'
-  if (normalizedPolicy.password_require_lowercase && !/[a-z]/.test(password)) return '密码必须包含至少一个小写字母'
-  if (normalizedPolicy.password_require_digits && !/\d/.test(password)) return '密码必须包含至少一个数字'
-  if (normalizedPolicy.password_require_special && !/[!@#$%^&*(),.?":{}|<>]/.test(password)) return '密码必须包含至少一个特殊字符'
+  if (normalizedPolicy.password_require_uppercase && !/[A-Z]/.test(password))
+    return '密码必须包含至少一个大写字母'
+  if (normalizedPolicy.password_require_lowercase && !/[a-z]/.test(password))
+    return '密码必须包含至少一个小写字母'
+  if (normalizedPolicy.password_require_digits && !/\d/.test(password))
+    return '密码必须包含至少一个数字'
+  if (normalizedPolicy.password_require_special && !/[!@#$%^&*(),.?":{}|<>]/.test(password))
+    return '密码必须包含至少一个特殊字符'
 
   return ''
 }
@@ -104,7 +113,11 @@ export const checkPasswordStrength = (password, policy = {}) => {
 
   const finalScore = Math.min(100, Math.round(score))
   const passedAll = passed.length === checks.length
-  const level = passedAll ? 'strong' : passed.length >= Math.ceil(checks.length * 0.7) ? 'medium' : 'weak'
+  const level = passedAll
+    ? 'strong'
+    : passed.length >= Math.ceil(checks.length * 0.7)
+      ? 'medium'
+      : 'weak'
   const levelText = level === 'strong' ? '强' : level === 'medium' ? '中' : '弱'
   const color = level === 'strong' ? '#52c41a' : level === 'medium' ? '#faad14' : '#ff4d4f'
 

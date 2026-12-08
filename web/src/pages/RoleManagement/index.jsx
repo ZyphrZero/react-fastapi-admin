@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Edit3Icon, MenuIcon, PlusIcon, SearchIcon, ShieldIcon, Trash2Icon, WaypointsIcon, XIcon } from 'lucide-react'
+import {
+  Edit3Icon,
+  MenuIcon,
+  PlusIcon,
+  SearchIcon,
+  ShieldIcon,
+  Trash2Icon,
+  WaypointsIcon,
+  XIcon,
+} from 'lucide-react'
 
 import api from '@/api'
 import ConfirmDialog from '@/components/ConfirmDialog'
@@ -27,7 +36,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 
@@ -79,7 +95,9 @@ const resolveMenuCheckedState = (menu, checkedMenuPaths) => {
   }
 
   const leafPaths = collectLeafMenuPaths(menu)
-  const checkedLeafCount = leafPaths.filter((leafPath) => checkedMenuPaths.includes(leafPath)).length
+  const checkedLeafCount = leafPaths.filter((leafPath) =>
+    checkedMenuPaths.includes(leafPath),
+  ).length
 
   if (checkedLeafCount === 0) {
     return false
@@ -365,7 +383,11 @@ const RoleManagement = () => {
         <CardContent>
           <form className="flex flex-col gap-3 md:flex-row md:items-end" onSubmit={handleSearch}>
             <div className="w-full md:w-72">
-              <Input value={searchValue} placeholder="角色名称" onChange={(event) => setSearchValue(event.target.value)} />
+              <Input
+                value={searchValue}
+                placeholder="角色名称"
+                onChange={(event) => setSearchValue(event.target.value)}
+              />
             </div>
             <div className="flex flex-wrap gap-2">
               <Button type="submit" variant="outline" disabled={loading}>
@@ -407,17 +429,33 @@ const RoleManagement = () => {
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-normal">{role.desc || '-'}</TableCell>
-                      <TableCell><Badge variant="outline">{role.menu_count || 0} 项</Badge></TableCell>
-                      <TableCell><Badge variant="outline">{role.api_count || 0} 项</Badge></TableCell>
-                      <TableCell><Badge variant="secondary">{role.user_count || 0} 人</Badge></TableCell>
-                      <TableCell>{role.created_at ? new Date(role.created_at).toLocaleString('zh-CN') : '-'}</TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{role.menu_count || 0} 项</Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{role.api_count || 0} 项</Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="secondary">{role.user_count || 0} 人</Badge>
+                      </TableCell>
+                      <TableCell>
+                        {role.created_at ? new Date(role.created_at).toLocaleString('zh-CN') : '-'}
+                      </TableCell>
                       <TableCell>
                         <div className="flex justify-end gap-2">
-                          <Button variant="outline" size="icon-sm" onClick={() => void openModal(role)}>
+                          <Button
+                            variant="outline"
+                            size="icon-sm"
+                            onClick={() => void openModal(role)}
+                          >
                             <Edit3Icon />
                             <span className="sr-only">编辑</span>
                           </Button>
-                          <Button variant="destructive" size="icon-sm" onClick={() => setDeleteTarget(role)}>
+                          <Button
+                            variant="destructive"
+                            size="icon-sm"
+                            onClick={() => setDeleteTarget(role)}
+                          >
                             <Trash2Icon />
                             <span className="sr-only">删除</span>
                           </Button>
@@ -434,7 +472,10 @@ const RoleManagement = () => {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm text-muted-foreground">每页</span>
-                  <Select value={String(pageSize)} onValueChange={(value) => void handlePageChange(1, Number(value))}>
+                  <Select
+                    value={String(pageSize)}
+                    onValueChange={(value) => void handlePageChange(1, Number(value))}
+                  >
                     <SelectTrigger className="w-28">
                       <SelectValue />
                     </SelectTrigger>
@@ -448,10 +489,18 @@ const RoleManagement = () => {
                       </SelectGroup>
                     </SelectContent>
                   </Select>
-                  <Button variant="outline" disabled={currentPage <= 1 || loading} onClick={() => void handlePageChange(currentPage - 1)}>
+                  <Button
+                    variant="outline"
+                    disabled={currentPage <= 1 || loading}
+                    onClick={() => void handlePageChange(currentPage - 1)}
+                  >
                     上一页
                   </Button>
-                  <Button variant="outline" disabled={currentPage >= totalPages || loading} onClick={() => void handlePageChange(currentPage + 1)}>
+                  <Button
+                    variant="outline"
+                    disabled={currentPage >= totalPages || loading}
+                    onClick={() => void handlePageChange(currentPage + 1)}
+                  >
                     下一页
                   </Button>
                 </div>
@@ -484,7 +533,9 @@ const RoleManagement = () => {
             <form className="flex flex-col gap-4" onSubmit={handleSaveRole}>
               <FieldGroup className="grid gap-4 md:grid-cols-2">
                 <Field data-invalid={Boolean(modalErrors.name)}>
-                  <FieldLabel htmlFor="role-name" required>角色名称</FieldLabel>
+                  <FieldLabel htmlFor="role-name" required>
+                    角色名称
+                  </FieldLabel>
                   <Input
                     id="role-name"
                     required
@@ -528,7 +579,11 @@ const RoleManagement = () => {
                       <div className="text-sm text-muted-foreground">加载权限资源中...</div>
                     ) : permissionOptions.menu_tree?.length ? (
                       <div className="flex flex-col gap-3">
-                        {renderMenuTree(permissionOptions.menu_tree, checkedMenuPaths, toggleMenuSelection)}
+                        {renderMenuTree(
+                          permissionOptions.menu_tree,
+                          checkedMenuPaths,
+                          toggleMenuSelection,
+                        )}
                       </div>
                     ) : (
                       <Empty className="border bg-muted/20 py-8">
@@ -561,7 +616,11 @@ const RoleManagement = () => {
                           type="button"
                           variant="outline"
                           size="sm"
-                          disabled={permissionOptionsLoading || allApiIds.length === 0 || checkedApiIds.length === allApiIds.length}
+                          disabled={
+                            permissionOptionsLoading ||
+                            allApiIds.length === 0 ||
+                            checkedApiIds.length === allApiIds.length
+                          }
                           onClick={handleSelectAllApis}
                         >
                           全选
@@ -601,7 +660,10 @@ const RoleManagement = () => {
                                     type="button"
                                     variant="outline"
                                     size="sm"
-                                    disabled={groupApiIds.length === 0 || checkedCount === groupApiIds.length}
+                                    disabled={
+                                      groupApiIds.length === 0 ||
+                                      checkedCount === groupApiIds.length
+                                    }
                                     onClick={() => handleSelectApiGroup(groupApiIds)}
                                   >
                                     全选
@@ -622,10 +684,14 @@ const RoleManagement = () => {
                                   <Label key={item.id} className="items-start">
                                     <Checkbox
                                       checked={checkedApiIds.includes(item.id)}
-                                      onCheckedChange={(checked) => toggleApiId(item.id, Boolean(checked))}
+                                      onCheckedChange={(checked) =>
+                                        toggleApiId(item.id, Boolean(checked))
+                                      }
                                     />
                                     <div className="flex flex-col gap-1">
-                                      <span className="font-mono text-xs text-muted-foreground">{item.method} {item.path}</span>
+                                      <span className="font-mono text-xs text-muted-foreground">
+                                        {item.method} {item.path}
+                                      </span>
                                       <span>{item.summary || '未命名接口'}</span>
                                     </div>
                                   </Label>

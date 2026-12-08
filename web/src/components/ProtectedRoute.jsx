@@ -3,12 +3,12 @@ import { hasSession } from '@/utils/session'
 
 const ProtectedRoute = ({ children }) => {
   const authenticated = hasSession()
-  
+
   if (!authenticated) {
     return <Navigate to="/login" replace />
   }
-  
+
   return children
 }
 
-export default ProtectedRoute 
+export default ProtectedRoute

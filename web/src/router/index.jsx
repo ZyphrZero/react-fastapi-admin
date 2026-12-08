@@ -15,8 +15,12 @@ const UserManagement = lazy(() => import('@/pages/UserManagement'))
 const RoleManagement = lazy(() => import('@/pages/RoleManagement'))
 const ApiManagement = lazy(() => import('@/pages/ApiManagement'))
 const SystemSettings = lazy(() => import('@/pages/SystemSettings'))
-const ForbiddenPage = lazy(() => import('@/pages/ErrorPages').then((module) => ({ default: module.ForbiddenPage })))
-const NotFoundPage = lazy(() => import('@/pages/ErrorPages').then((module) => ({ default: module.NotFoundPage })))
+const ForbiddenPage = lazy(() =>
+  import('@/pages/ErrorPages').then((module) => ({ default: module.ForbiddenPage })),
+)
+const NotFoundPage = lazy(() =>
+  import('@/pages/ErrorPages').then((module) => ({ default: module.NotFoundPage })),
+)
 
 const routeFallback = (
   <div className="min-h-[320px] flex items-center justify-center">
@@ -40,11 +44,7 @@ const router = createBrowserRouter([
   },
   {
     path: '/',
-    element: (
-      <ProtectedRoute>
-        {withSuspense(<Layout />)}
-      </ProtectedRoute>
-    ),
+    element: <ProtectedRoute>{withSuspense(<Layout />)}</ProtectedRoute>,
     children: [
       {
         index: true,
@@ -53,9 +53,7 @@ const router = createBrowserRouter([
       {
         path: 'dashboard',
         element: (
-          <PermissionRoute requiredPath="/dashboard">
-            {withSuspense(<Dashboard />)}
-          </PermissionRoute>
+          <PermissionRoute requiredPath="/dashboard">{withSuspense(<Dashboard />)}</PermissionRoute>
         ),
       },
       {

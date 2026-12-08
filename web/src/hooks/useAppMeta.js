@@ -18,7 +18,8 @@ export const useAppMeta = () => {
 
     window.addEventListener(APP_META_UPDATED_EVENT, handleMetaUpdated)
 
-    api.auth.getAppMeta()
+    api.auth
+      .getAppMeta()
       .then((response) => {
         if (!active) {
           return
