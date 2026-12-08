@@ -18,14 +18,15 @@ Frontend:
 - `cd web && pnpm install` installs the UI dependencies.
 - `cd web && pnpm dev` starts the Vite dev server.
 - `cd web && pnpm build` creates the production bundle.
-- `cd web && pnpm lint` runs ESLint.
+- `cd web && pnpm lint` runs Oxlint.
+- `cd web && pnpm format` formats frontend files with Oxfmt (`pnpm format:check` to verify).
 
 Testing:
 - `uv run python -m pytest app/tests` runs the backend test suite.
 - `uv run python -m pytest app/tests/test_log_system.py` runs the log-system regression checks only.
 
 ## Coding Style & Naming Conventions
-Python uses 4-space indentation and the repo is configured for Black, Ruff, and isort with a 120-character line length. Prefer `snake_case` for modules, functions, and variables. Keep route, controller, and schema names aligned by feature.
+Python uses 4-space indentation and the repo is configured for Ruff (linting, import sorting, and formatting) with a 120-character line length. Prefer `snake_case` for modules, functions, and variables. Keep route, controller, and schema names aligned by feature.
 
 When changing Tortoise models in `app/models/`, generate and commit the matching Aerich migration in `migrations/models/` as part of the same change. Do not rely on local auto-created databases or uncommitted migration state.
 

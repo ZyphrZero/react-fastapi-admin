@@ -72,7 +72,7 @@
 | 层级 | 技术 |
 | --- | --- |
 | Backend | FastAPI, Granian, Tortoise ORM, Aerich, Pydantic Settings, Loguru, PyJWT, Pillow |
-| Frontend | React 19, Vite 8, shadcn/ui, Tailwind CSS 4, React Router 7, Axios, Recharts |
+| Frontend | React 19, Vite 8, shadcn/ui, Tailwind CSS 4, React Router 7, ky, ECharts |
 | Database | SQLite 默认，可切换 MySQL / PostgreSQL |
 
 ## 项目结构
@@ -106,7 +106,7 @@
 ### 环境要求
 
 - Python 3.11+
-- Node.js 18.8.0+
+- Node.js 20.19+ / 22.12+
 - pnpm
 
 ### 1. 克隆项目
