@@ -1,8 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ActivityIcon, ShieldCheckIcon, UsersIcon, WaypointsIcon, WebhookIcon } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  ActivityIcon,
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  RefreshCcwIcon,
+  ShieldCheckIcon,
+  UsersIcon,
+  WaypointsIcon,
+  WebhookIcon,
+} from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 
 import api from '@/api'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   EChart,
@@ -21,6 +32,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { useErrorHandler } from '@/hooks/useErrorHandler'
+import { cn } from '@/lib/utils'
+import { getHttpStatusBadgeClass, getLatencyClass, getMethodBadgeClass } from '@/utils/httpMeta'
+import { canAccessPath } from '@/utils/permission'
+import { getStoredMenus, getStoredUserInfo } from '@/utils/session'
 
 const statusDistributionStyleMap = {
   '2xx': {
@@ -52,18 +68,6 @@ const moduleActivityPalette = [
   'var(--color-chart-4)',
   'var(--color-chart-5)',
 ]
-
-const resolveHttpStatusVariant = (status) => {
-  if (status >= 500) {
-    return 'destructive'
-  }
-
-  if (status >= 400) {
-    return 'outline'
-  }
-
-  return 'secondary'
-}
 
 const formatShortDateLabel = (value) => {
   if (!value) {
@@ -440,38 +444,37 @@ const DistributionChart = ({
 const Dashboard = () => {
   const [loading, setLoading] = useState(false)
   const [overview, setOverview] = useState(null)
+  const navigate = useNavigate()
+  const { handleError } = useErrorHandler()
+
+  const storedUserInfo = getStoredUserInfo()
+  const storedMenus = getStoredMenus()
+  const canNavigateTo = (targetPath) =>
+    Boolean(storedUserInfo?.is_superuser || canAccessPath(targetPath, storedMenus))
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true)
+    try {
+      const response = await api.auth.getOverview()
+      setOverview(response.data || null)
+    } catch (error) {
+      handleError(error, '获取工作台概览数据失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [handleError])
 
   useEffect(() => {
-    let cancelled = false
-
-    const loadOverview = async () => {
-      setLoading(true)
-
-      try {
-        const response = await api.auth.getOverview()
-
-        if (!cancelled) {
-          setOverview(response.data || null)
-        }
-      } catch (error) {
-        console.error('Failed to fetch overview data:', error)
-
-        if (!cancelled) {
-          setOverview(null)
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false)
-        }
-      }
-    }
-
-    void loadOverview()
+    let active = true
+    void Promise.resolve().then(() => {
+      if (!active) return
+      void loadOverview()
+    })
 
     return () => {
-      cancelled = true
+      active = false
     }
-  }, [])
+  }, [loadOverview])
 
   const summary = overview?.summary || {}
   const system = overview?.system || {}
@@ -497,29 +500,33 @@ const Dashboard = () => {
       key: 'users',
       title: '用户总数',
       value: summary.user_total || 0,
-      extra: `启用 ${summary.active_user_total || 0}`,
+      extra: `启用 ${summary.active_user_total || 0} 人`,
       icon: UsersIcon,
+      href: '/system/users',
     },
     {
       key: 'roles',
       title: '角色数量',
       value: summary.role_total || 0,
-      extra: '权限角色池',
+      extra: 'RBAC 权限角色池',
       icon: ShieldCheckIcon,
+      href: '/system/roles',
     },
     {
       key: 'apis',
       title: 'API 数量',
       value: summary.api_total || 0,
-      extra: '接口元数据',
+      extra: '受控接口元数据',
       icon: WebhookIcon,
+      href: '/system/apis',
     },
     {
       key: 'audits',
       title: '今日操作',
       value: summary.today_audit_total || 0,
-      extra: '审计记录',
+      extra: '今日累计审计记录',
       icon: ActivityIcon,
+      href: '/system/audit',
     },
   ]
 
@@ -543,22 +550,47 @@ const Dashboard = () => {
           <Badge variant={environmentVariant}>环境 {environment}</Badge>
           <Badge variant="outline">版本 {system.version || '0.0.0'}</Badge>
           <Badge variant="outline">数据库 {system.database || 'sqlite'}</Badge>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onClick={() => void loadOverview()}
+          >
+            <RefreshCcwIcon
+              data-icon="inline-start"
+              className={cn('size-3.5', loading && 'animate-spin')}
+            />
+            刷新
+          </Button>
         </div>
       </section>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {statistics.map((item) => {
           const MetricIcon = item.icon
+          const clickable = canNavigateTo(item.href)
 
           return (
-            <Card key={item.key}>
+            <Card
+              key={item.key}
+              onClick={clickable ? () => navigate(item.href) : undefined}
+              className={cn(
+                'transition-colors',
+                clickable && 'group cursor-pointer hover:border-primary/40 hover:bg-muted/20',
+              )}
+            >
               <CardHeader className="pb-0">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex flex-col gap-2">
-                    <CardDescription>{item.title}</CardDescription>
-                    <CardTitle className="text-2xl">{item.value}</CardTitle>
+                    <CardDescription className="flex items-center gap-1">
+                      <span>{item.title}</span>
+                      {clickable ? (
+                        <ArrowUpRightIcon className="size-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
+                      ) : null}
+                    </CardDescription>
+                    <CardTitle className="text-2xl tabular-nums">{item.value}</CardTitle>
                   </div>
-                  <div className="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                  <div className="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground transition-colors group-hover:bg-primary/10 group-hover:text-primary">
                     <MetricIcon />
                   </div>
                 </div>
@@ -642,13 +674,22 @@ const Dashboard = () => {
 
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-col gap-1">
               <CardTitle>最近操作</CardTitle>
-              <CardDescription>最新审计记录</CardDescription>
+              <CardDescription>最新系统审计轨迹与接口响应概况</CardDescription>
             </div>
-            <div className="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-              <ActivityIcon />
+            <div className="flex items-center gap-2">
+              {canNavigateTo('/system/audit') ? (
+                <Button variant="outline" size="sm" onClick={() => navigate('/system/audit')}>
+                  查看全部审计日志
+                  <ArrowRightIcon data-icon="inline-end" className="size-3.5" />
+                </Button>
+              ) : (
+                <div className="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                  <ActivityIcon />
+                </div>
+              )}
             </div>
           </div>
         </CardHeader>
@@ -657,9 +698,10 @@ const Dashboard = () => {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-16">ID</TableHead>
                   <TableHead>用户</TableHead>
                   <TableHead>模块</TableHead>
-                  <TableHead>操作</TableHead>
+                  <TableHead>操作与接口</TableHead>
                   <TableHead>状态</TableHead>
                   <TableHead>耗时</TableHead>
                   <TableHead>时间</TableHead>
@@ -668,16 +710,58 @@ const Dashboard = () => {
               <TableBody>
                 {recentActivities.slice(0, 8).map((activity) => (
                   <TableRow key={activity.id}>
+                    <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                      #{activity.id}
+                    </TableCell>
                     <TableCell className="font-medium">{activity.username || 'system'}</TableCell>
-                    <TableCell>{activity.module || '基础模块'}</TableCell>
-                    <TableCell className="max-w-[20rem] truncate">{activity.action}</TableCell>
                     <TableCell>
-                      <Badge variant={resolveHttpStatusVariant(activity.status)}>
+                      <Badge variant="outline">{activity.module || '基础模块'}</Badge>
+                    </TableCell>
+                    <TableCell className="max-w-[24rem]">
+                      <div className="flex flex-col gap-1">
+                        <span className="truncate font-medium">{activity.action}</span>
+                        {activity.path ? (
+                          <div className="flex items-center gap-1.5">
+                            {activity.method ? (
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  'px-1.5 py-0 font-mono text-[10px]',
+                                  getMethodBadgeClass(activity.method),
+                                )}
+                              >
+                                {activity.method}
+                              </Badge>
+                            ) : null}
+                            <code className="truncate font-mono text-xs text-muted-foreground">
+                              {activity.path}
+                            </code>
+                          </div>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'font-mono text-xs',
+                          getHttpStatusBadgeClass(activity.status),
+                        )}
+                      >
                         {activity.status}
                       </Badge>
                     </TableCell>
-                    <TableCell>{activity.response_time || 0} ms</TableCell>
-                    <TableCell className="text-muted-foreground">
+                    <TableCell>
+                      <span
+                        className={cn(
+                          'whitespace-nowrap font-mono text-xs tabular-nums',
+                          getLatencyClass(activity.response_time),
+                        )}
+                      >
+                        {activity.response_time ?? 0} ms
+                      </span>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                       {activity.created_at || '-'}
                     </TableCell>
                   </TableRow>

@@ -15,9 +15,19 @@ from app.schemas.roles import RoleCreate, RoleUpdate
 from app.services.admin_permission_service import admin_permission_service
 
 
+BUILTIN_ROLE_NAMES = {"管理员", "普通用户"}
+
+
 class RoleAdminService:
     def build_search_query(self, role_name: str = "") -> Q:
-        return Q(name__contains=role_name) if role_name else Q()
+        if not role_name or not role_name.strip():
+            return Q()
+        kw = role_name.strip()
+        id_candidate = kw.removeprefix("#").strip()
+        q = Q(name__icontains=kw) | Q(desc__icontains=kw)
+        if id_candidate.isdigit():
+            q |= Q(id=int(id_candidate))
+        return q
 
     async def list_roles(self, *, page: int, page_size: int, role_name: str = "") -> dict:
         total, data = await role_repository.list_roles(
@@ -25,7 +35,27 @@ class RoleAdminService:
             page_size=page_size,
             search=self.build_search_query(role_name),
         )
-        return {"data": data, "total": total, "page": page, "page_size": page_size}
+        for item in data:
+            item["is_builtin"] = item.get("name") in BUILTIN_ROLE_NAMES
+
+        all_roles = await role_repository.model.all().only("id", "name")
+        total_roles = len(all_roles)
+        builtin_count = sum(1 for r in all_roles if r.name in BUILTIN_ROLE_NAMES)
+        all_role_ids = [r.id for r in all_roles]
+        assigned_users_total = await User.filter(roles__id__in=all_role_ids).count() if all_role_ids else 0
+
+        return {
+            "data": data,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": {
+                "total_roles": total_roles,
+                "builtin_count": builtin_count,
+                "custom_count": max(0, total_roles - builtin_count),
+                "assigned_users_total": assigned_users_total,
+            },
+        }
 
     async def get_role_detail(self, role_id: int) -> dict:
         role = await role_repository.get_or_raise(role_id, "角色不存在")
@@ -45,8 +75,7 @@ class RoleAdminService:
             api_groups.setdefault(tag_name, []).append(api_item)
 
         grouped_options = [
-            {"tag": tag, "items": items}
-            for tag, items in sorted(api_groups.items(), key=lambda item: item[0])
+            {"tag": tag, "items": items} for tag, items in sorted(api_groups.items(), key=lambda item: item[0])
         ]
 
         return {
@@ -69,7 +98,9 @@ class RoleAdminService:
         normalized_api_ids = sorted({int(api_id) for api_id in (api_ids or [])})
 
         if normalized_api_ids:
-            existing_api_ids = set(await api_repository.model.filter(id__in=normalized_api_ids).values_list("id", flat=True))
+            existing_api_ids = set(
+                await api_repository.model.filter(id__in=normalized_api_ids).values_list("id", flat=True)
+            )
             missing_api_ids = [str(api_id) for api_id in normalized_api_ids if api_id not in existing_api_ids]
             if missing_api_ids:
                 raise ValidationError(f"API权限不存在: {', '.join(missing_api_ids)}")

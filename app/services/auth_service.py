@@ -8,11 +8,11 @@ import jwt
 from tortoise.exceptions import IntegrityError
 
 from app.core.exceptions import AuthenticationError, AuthorizationError, ValidationError
-from app.core.navigation import get_system_menu_tree
+from app.core.navigation import ASSIGNABLE_MENU_PATHS, get_system_menu_tree
 from app.core.overview import get_platform_overview
 from app.core.transactions import managed_transaction
 from app.core.user_cache import invalidate_user_cache
-from app.models.admin import User
+from app.models.admin import Api, AuditLog, User
 from app.repositories import api_repository, role_repository, user_repository
 from app.schemas.login import CredentialsSchema, JWTOut, RegisterSchema
 from app.schemas.users import ProfileUpdate, UpdatePassword
@@ -21,6 +21,7 @@ from app.utils.jwt_utils import create_access_token, create_refresh_token, decod
 from app.utils.password import get_password_hash, validate_password_strength, verify_password
 
 USER_RESPONSE_EXCLUDED_FIELDS = ["password", "session_version", "refresh_token_jti"]
+SELF_USER_RESPONSE_EXCLUDED_FIELDS = ["id", "password", "session_version", "refresh_token_jti"]
 REGISTER_USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,19}$")
 DEFAULT_REGISTERED_ROLE_NAME = "普通用户"
 
@@ -138,8 +139,82 @@ class AuthService:
 
         return user
 
+    async def _ensure_user_uuid(self, user: User) -> User:
+        current_uid = getattr(user, "uuid", None)
+        if current_uid and len(str(current_uid)) <= 16:
+            return user
+        fresh_user = await user_repository.get(user.id)
+        if not fresh_user:
+            return user
+        if not fresh_user.uuid or len(str(fresh_user.uuid)) > 16:
+            fresh_user.uuid = await user_repository.allocate_unique_uuid()
+            await fresh_user.save(update_fields=["uuid", "updated_at"])
+            await invalidate_user_cache(fresh_user.id)
+        return fresh_user
+
     async def get_current_user_info(self, current_user: User) -> dict:
-        return await current_user.to_dict(exclude_fields=USER_RESPONSE_EXCLUDED_FIELDS)
+        target_user = await self._ensure_user_uuid(current_user) if isinstance(current_user, User) else current_user
+        return await target_user.to_dict(exclude_fields=SELF_USER_RESPONSE_EXCLUDED_FIELDS)
+
+    async def get_profile_overview(self, current_user: User) -> dict:
+        fresh_user = await user_repository.get(current_user.id)
+        target_user = await self._ensure_user_uuid(fresh_user or current_user)
+        user_dict = await target_user.to_dict(exclude_fields=SELF_USER_RESPONSE_EXCLUDED_FIELDS)
+        role_objs = await target_user.roles.all().order_by("id")
+        roles = [{"name": r.name, "desc": r.desc or ""} for r in role_objs]
+
+        if target_user.is_superuser:
+            menu_count = len(ASSIGNABLE_MENU_PATHS)
+            api_count = await Api.all().count()
+            scope_label = "超级管理员（全量系统权限）"
+        else:
+            bundle = await role_repository.list_permissions_for_user(target_user.id)
+            menu_count = len(bundle["menu_paths"] or ["/dashboard"])
+            api_count = len(bundle["api_ids"])
+            scope_label = "按绑定角色聚合授权"
+
+        recent_rows = (
+            await AuditLog.filter(user_id=target_user.id, is_deleted=False)
+            .order_by("-created_at", "-id")
+            .limit(10)
+            .values(
+                "request_id",
+                "module",
+                "summary",
+                "operation_type",
+                "method",
+                "path",
+                "status",
+                "response_time",
+                "error_msg",
+                "ip_address",
+                "created_at",
+            )
+        )
+        recent_activities = [
+            {
+                **row,
+                "created_at": (
+                    row["created_at"].strftime(settings.DATETIME_FORMAT)
+                    if hasattr(row.get("created_at"), "strftime")
+                    else row.get("created_at")
+                ),
+            }
+            for row in recent_rows
+        ]
+
+        return {
+            "user": {**user_dict, "roles": roles},
+            "roles": roles,
+            "permission_summary": {
+                "is_superuser": bool(target_user.is_superuser),
+                "role_count": len(roles),
+                "menu_count": menu_count,
+                "api_count": api_count,
+                "scope_label": scope_label,
+            },
+            "recent_activities": recent_activities,
+        }
 
     async def get_current_user_menu(self, current_user: User) -> list[dict]:
         if current_user.is_superuser:

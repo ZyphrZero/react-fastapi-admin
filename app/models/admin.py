@@ -1,11 +1,27 @@
+import secrets
+
 from tortoise import fields
 from tortoise.queryset import Q
 
 from .base import BaseModel, TimestampMixin
 from .enums import MethodType
 
+USER_PUBLIC_ID_ALPHABET = "23456789abcdefghijkmnopqrstuvwxyz"
+USER_PUBLIC_ID_LENGTH = 10
+
+
+def generate_user_uuid() -> str:
+    return "".join(secrets.choice(USER_PUBLIC_ID_ALPHABET) for _ in range(USER_PUBLIC_ID_LENGTH))
+
 
 class User(BaseModel, TimestampMixin):
+    uuid = fields.CharField(
+        max_length=36,
+        unique=True,
+        default=generate_user_uuid,
+        description="用户对外UUID标识",
+        db_index=True,
+    )
     username = fields.CharField(max_length=20, unique=True, description="用户名称", db_index=True)
     nickname = fields.CharField(max_length=30, null=True, description="昵称", db_index=True)
     avatar = fields.CharField(max_length=500, null=True, description="头像地址")

@@ -41,6 +41,7 @@ class _FakeRedis:
 def _fake_user(**overrides) -> User:
     values = dict(
         id=7,
+        uuid="8f3k9m2x7p",
         username="alice",
         nickname="Alice",
         avatar=None,

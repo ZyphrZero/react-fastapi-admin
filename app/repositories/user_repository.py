@@ -5,7 +5,7 @@ from datetime import datetime
 from tortoise.expressions import Q
 
 from app.core.exceptions import ValidationError
-from app.models.admin import Role, User
+from app.models.admin import Role, User, generate_user_uuid
 from app.repositories.base import BaseRepository
 from app.schemas.users import UserCreate, UserUpdate
 
@@ -13,6 +13,18 @@ from app.schemas.users import UserCreate, UserUpdate
 class UserRepository(BaseRepository[User, UserCreate, UserUpdate]):
     def __init__(self) -> None:
         super().__init__(model=User)
+
+    async def allocate_unique_uuid(self) -> str:
+        for _ in range(8):
+            candidate = generate_user_uuid()
+            if not await self.model.filter(uuid=candidate).exists():
+                return candidate
+        raise RuntimeError("无法分配唯一用户标识，请重试")
+
+    async def create(self, obj_in):
+        if isinstance(obj_in, dict) and not obj_in.get("uuid"):
+            obj_in = {**obj_in, "uuid": await self.allocate_unique_uuid()}
+        return await super().create(obj_in)
 
     async def exists_any(self) -> bool:
         return await self.model.exists()
@@ -26,8 +38,44 @@ class UserRepository(BaseRepository[User, UserCreate, UserUpdate]):
     async def get_by_username(self, username: str) -> User | None:
         return await self.model.filter(username=username).first()
 
-    async def list_users(self, *, page: int, page_size: int, search: Q) -> tuple[int, list[User]]:
-        return await self.list(page=page, page_size=page_size, search=search, order=["id"], prefetch_related=["roles"])
+    async def list_users(
+        self,
+        *,
+        page: int,
+        page_size: int,
+        search: Q,
+        distinct: bool = False,
+    ) -> tuple[int, list[User]]:
+        if not distinct:
+            return await self.list(
+                page=page,
+                page_size=page_size,
+                search=search,
+                order=["id"],
+                prefetch_related=["roles"],
+            )
+
+        query = self.model.filter(search).distinct()
+        all_matching_ids = list(await query.order_by("id").values_list("id", flat=True))
+        deduped_ids = list(dict.fromkeys(int(uid) for uid in all_matching_ids))
+        total = len(deduped_ids)
+        start = (page - 1) * page_size
+        page_ids = deduped_ids[start : start + page_size]
+        if not page_ids:
+            return total, []
+        items = await self.model.filter(id__in=page_ids).order_by("id").prefetch_related("roles")
+        return total, list(items)
+
+    async def get_user_summary(self) -> dict[str, int]:
+        total_users = await self.model.all().count()
+        active_count = await self.model.filter(is_active=True).count()
+        superuser_count = await self.model.filter(is_superuser=True).count()
+        return {
+            "total_users": total_users,
+            "active_count": active_count,
+            "inactive_count": max(0, total_users - active_count),
+            "superuser_count": superuser_count,
+        }
 
     async def update_last_login(self, user_id: int) -> None:
         user = await self.get_or_raise(user_id, "用户不存在")

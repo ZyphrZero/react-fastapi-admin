@@ -1053,6 +1053,7 @@ const ApiManagement = () => {
                                 onCheckedChange={(checked) => toggleSelectAll(Boolean(checked))}
                               />
                             </TableHead>
+                            <TableHead className="w-16">ID</TableHead>
                             <TableHead>请求方式</TableHead>
                             <TableHead>API 路径</TableHead>
                             <TableHead>API 描述</TableHead>
@@ -1079,6 +1080,10 @@ const ApiManagement = () => {
                                       toggleSelectRow(apiItem.id, Boolean(checked))
                                     }
                                   />
+                                </TableCell>
+
+                                <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                                  #{apiItem.id}
                                 </TableCell>
 
                                 <TableCell>
@@ -1281,7 +1286,14 @@ const ApiManagement = () => {
         <Dialog open={modalVisible} onOpenChange={closeModal}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>编辑 API 信息</DialogTitle>
+              <div className="flex items-center gap-2">
+                <DialogTitle>编辑 API 信息</DialogTitle>
+                {editingApi ? (
+                  <Badge variant="outline" className="font-mono text-xs">
+                    #{editingApi.id}
+                  </Badge>
+                ) : null}
+              </div>
               <DialogDescription>
                 请求路径与方法由后端路由自动维护，支持自定义业务描述和所属模块（日常扫描会自动保留自定义设置）。
               </DialogDescription>

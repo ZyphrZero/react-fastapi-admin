@@ -34,7 +34,7 @@ class UserOut(BaseModel):
 
 
 class UserCreate(BaseModel):
-    email: EmailStr = Field(description="邮箱")
+    email: Optional[EmailStr] = Field(None, description="邮箱")
     username: str = Field(description="用户名")
     nickname: Optional[str] = Field(None, description="昵称")
     phone: Optional[str] = Field(None, description="手机号")

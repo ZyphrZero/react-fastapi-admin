@@ -22,14 +22,42 @@ class UserAdminService:
         username: str = "",
         nickname: str = "",
         email: str = "",
+        keyword: str = "",
+        is_active: bool | None = None,
+        is_superuser: bool | None = None,
+        role_id: int | None = None,
     ) -> Q:
         query = Q()
-        if username:
-            query &= Q(username__contains=username)
-        if nickname:
-            query &= Q(nickname__contains=nickname)
-        if email:
-            query &= Q(email__contains=email)
+        if keyword and keyword.strip():
+            kw = keyword.strip()
+            id_text = kw.removeprefix("#").strip()
+            kw_q = (
+                Q(uuid__icontains=kw)
+                | Q(username__icontains=kw)
+                | Q(nickname__icontains=kw)
+                | Q(email__icontains=kw)
+                | Q(phone__icontains=kw)
+            )
+            if id_text.isdigit():
+                kw_q |= Q(id=int(id_text))
+            query &= kw_q
+        if username and username.strip():
+            u_kw = username.strip()
+            id_candidate = u_kw.removeprefix("#").strip()
+            if u_kw.startswith("#") and id_candidate.isdigit():
+                query &= Q(id=int(id_candidate))
+            else:
+                query &= Q(username__icontains=u_kw)
+        if nickname and nickname.strip():
+            query &= Q(nickname__icontains=nickname.strip())
+        if email and email.strip():
+            query &= Q(email__icontains=email.strip())
+        if is_active is not None:
+            query &= Q(is_active=is_active)
+        if is_superuser is not None:
+            query &= Q(is_superuser=is_superuser)
+        if role_id is not None:
+            query &= Q(roles__id=role_id)
         return query
 
     async def list_users(
@@ -40,9 +68,29 @@ class UserAdminService:
         username: str = "",
         nickname: str = "",
         email: str = "",
+        keyword: str = "",
+        is_active: bool | None = None,
+        is_superuser: bool | None = None,
+        role_id: int | None = None,
     ) -> dict:
-        search = self.build_search_query(username=username, nickname=nickname, email=email)
-        total, user_objects = await user_repository.list_users(page=page, page_size=page_size, search=search)
+        search = self.build_search_query(
+            username=username,
+            nickname=nickname,
+            email=email,
+            keyword=keyword,
+            is_active=is_active,
+            is_superuser=is_superuser,
+            role_id=role_id,
+        )
+        (total, user_objects), summary = await asyncio.gather(
+            user_repository.list_users(
+                page=page,
+                page_size=page_size,
+                search=search,
+                distinct=role_id is not None,
+            ),
+            user_repository.get_user_summary(),
+        )
         data = list(
             await asyncio.gather(
                 *(obj.to_dict(m2m=True, exclude_fields=USER_RESPONSE_EXCLUDED_FIELDS) for obj in user_objects)
@@ -54,6 +102,7 @@ class UserAdminService:
             "total": total,
             "page": page,
             "page_size": page_size,
+            "summary": summary,
         }
 
     async def get_user_detail(self, user_id: int) -> dict:
@@ -61,7 +110,7 @@ class UserAdminService:
         if not user_obj:
             raise AuthenticationError("用户不存在")
 
-        return await user_obj.to_dict(exclude_fields=USER_RESPONSE_EXCLUDED_FIELDS)
+        return await user_obj.to_dict(m2m=True, exclude_fields=USER_RESPONSE_EXCLUDED_FIELDS)
 
     async def create_user(self, user_in: UserCreate, *, actor: User) -> None:
         if user_in.email:

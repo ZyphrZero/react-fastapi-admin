@@ -10,9 +10,9 @@ router = APIRouter()
 
 @router.get("/list", summary="查看角色列表")
 async def list_role(
-    page: int = Query(1, description="页码"),
-    page_size: int = Query(10, description="每页数量"),
-    role_name: str = Query("", description="角色名称，用于查询"),
+    page: int = Query(1, ge=1, description="页码"),
+    page_size: int = Query(10, ge=1, le=1000, description="每页数量"),
+    role_name: str = Query("", description="角色名称、描述或ID，用于查询"),
 ):
     return SuccessExtra(**(await role_admin_service.list_roles(page=page, page_size=page_size, role_name=role_name)))
 

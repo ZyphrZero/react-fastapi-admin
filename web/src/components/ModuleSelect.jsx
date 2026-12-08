@@ -335,7 +335,7 @@ export const ModuleMultiSelect = ({
           ) : null}
         </div>
 
-        <div className="max-h-60 overflow-y-auto overscroll-contain pr-0.5">
+        <div className="relative max-h-60 overflow-y-auto overscroll-contain pr-0.5">
           {filteredOptions.length > 0 ? (
             <div className="flex flex-col gap-0.5">
               {filteredOptions.map((option) => {
@@ -344,11 +344,11 @@ export const ModuleMultiSelect = ({
                   <label
                     key={option.value}
                     className={cn(
-                      'flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-muted',
+                      'relative flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-muted',
                       checked && 'bg-primary/5 font-medium',
                     )}
                   >
-                    <span className="flex min-w-0 items-center gap-2 truncate">
+                    <span className="relative flex min-w-0 items-center gap-2 truncate">
                       <Checkbox
                         checked={checked}
                         onCheckedChange={(nextChecked) =>

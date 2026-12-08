@@ -10,11 +10,15 @@ router = APIRouter()
 
 @router.get("/list", summary="查看用户列表")
 async def list_user(
-    page: int = Query(1, description="页码"),
-    page_size: int = Query(10, description="每页数量"),
+    page: int = Query(1, ge=1, description="页码"),
+    page_size: int = Query(10, ge=1, le=200, description="每页数量"),
     username: str = Query("", description="用户名称，用于搜索"),
     nickname: str = Query("", description="昵称，用于搜索"),
     email: str = Query("", description="邮箱地址"),
+    keyword: str = Query("", description="综合关键词（ID/用户名/昵称/邮箱/手机号）"),
+    is_active: bool | None = Query(None, description="账户启用状态"),
+    is_superuser: bool | None = Query(None, description="是否超级管理员"),
+    role_id: int | None = Query(None, ge=1, description="按角色ID筛选"),
 ):
     result = await user_admin_service.list_users(
         page=page,
@@ -22,6 +26,10 @@ async def list_user(
         username=username,
         nickname=nickname,
         email=email,
+        keyword=keyword,
+        is_active=is_active,
+        is_superuser=is_superuser,
+        role_id=role_id,
     )
     return SuccessExtra(**result)
 

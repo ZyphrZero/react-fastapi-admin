@@ -124,6 +124,11 @@ async def get_userinfo(current_user: CurrentUser):
     return Success(data=await auth_service.get_current_user_info(current_user))
 
 
+@router.get("/profile_overview", summary="查看个人中心概览", openapi_extra={"skip_api_catalog": True})
+async def get_profile_overview(current_user: CurrentUser):
+    return Success(data=await auth_service.get_profile_overview(current_user))
+
+
 @router.get("/usermenu", summary="查看用户菜单")
 async def get_user_menu(current_user: CurrentUser):
     return Success(data=await auth_service.get_current_user_menu(current_user))

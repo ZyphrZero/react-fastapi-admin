@@ -12,6 +12,7 @@ export default {
     getAppMeta: () => request.get('/base/app_meta', { noNeedToken: true, noAuthRefresh: true }),
     getOverview: () => request.get('/base/overview'),
     getUserInfo: () => request.get('/base/userinfo'),
+    getProfileOverview: () => request.get('/base/profile_overview'),
     getUserMenu: () => request.get('/base/usermenu'),
     getUserApi: () => request.get('/base/userapi'),
     getPasswordPolicy: () => request.get('/base/password_policy'),
@@ -40,7 +41,7 @@ export default {
   // User management APIs.
   users: {
     getList: (params = {}) => request.get('/user/list', { params }),
-    getById: (id) => request.get(`/user/get`, { params: { id } }),
+    getById: (userId) => request.get('/user/get', { params: { user_id: userId } }),
     create: (data = {}) => request.post('/user/create', data),
     update: (data = {}) => request.post('/user/update', data),
     delete: (data) => request.delete(`/user/delete`, { params: data }),
