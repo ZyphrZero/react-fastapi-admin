@@ -2,6 +2,7 @@ from fastapi import APIRouter, Cookie, File, Request, Response, UploadFile
 from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from app.core.ctx import CTX_USER_ID, CTX_USER_NAME
 from app.core.dependency import AuthControl, CurrentUser
 from app.core.exceptions import AuthenticationError, ValidationError
 from app.schemas.base import Success
@@ -10,6 +11,7 @@ from app.schemas.users import ProfileUpdate, UpdatePassword
 from app.settings import settings
 from app.services import auth_service
 from app.services.upload_service import upload_service
+from app.utils.jwt_utils import decode_token
 from app.utils.password import get_password_policy
 
 router = APIRouter()
@@ -38,11 +40,33 @@ def build_public_token_payload(payload: dict) -> dict:
     return {key: value for key, value in payload.items() if key != "refresh_token"}
 
 
+def attach_audit_user_from_token_payload(request: Request, payload: dict) -> None:
+    access_token = payload.get("access_token")
+    username = str(payload.get("username") or "").strip()
+    user_id = 0
+    if isinstance(access_token, str) and access_token:
+        try:
+            decoded = decode_token(access_token, expected_type="access")
+            user_id = int(decoded.get("user_id") or 0)
+            if not username:
+                username = str(decoded.get("username") or "").strip()
+        except Exception:
+            pass
+
+    if user_id:
+        request.state.audit_user_id = user_id
+        CTX_USER_ID.set(user_id)
+    if username:
+        request.state.audit_username = username
+        CTX_USER_NAME.set(username)
+
+
 @router.post("/access_token", summary="获取token")
 async def login_access_token(credentials: CredentialsSchema, request: Request, response: Response):
     client_ip = AuthControl.get_client_ip(request)
     await AuthControl.enforce_rate_limit(f"login:{client_ip}:{credentials.username}")
     payload = await auth_service.login(credentials)
+    attach_audit_user_from_token_payload(request, payload)
     set_refresh_token_cookie(response, payload["refresh_token"])
     return Success(data=build_public_token_payload(payload))
 
@@ -52,6 +76,7 @@ async def register_user(req_in: RegisterSchema, request: Request, response: Resp
     client_ip = AuthControl.get_client_ip(request)
     await AuthControl.enforce_rate_limit(f"register:{client_ip}")
     payload = await auth_service.register(req_in)
+    attach_audit_user_from_token_payload(request, payload)
     set_refresh_token_cookie(response, payload["refresh_token"])
     return Success(data=build_public_token_payload(payload), msg="注册成功")
 
@@ -68,6 +93,7 @@ async def refresh_token(
         raise AuthenticationError("缺少刷新令牌")
 
     payload = await auth_service.refresh_access_token(refresh_token_cookie)
+    attach_audit_user_from_token_payload(raw_request, payload)
     set_refresh_token_cookie(response, payload["refresh_token"])
     return Success(data=build_public_token_payload(payload))
 

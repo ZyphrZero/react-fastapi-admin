@@ -1,39 +1,25 @@
 from app.api.catalog import build_api_catalog_route_definitions
 from app.core.crud import CRUDBase
-from app.utils.log_control import logger
 from app.models.admin import Api
-from app.repositories import api_repository
 from app.schemas.apis import ApiCreate, ApiUpdate
+from app.services import api_admin_service
+from app.utils.log_control import logger
 
 
 class ApiController(CRUDBase[Api, ApiCreate, ApiUpdate]):
     def __init__(self):
         super().__init__(model=Api)
 
-    async def refresh_api(self):
+    async def refresh_api(self) -> dict[str, int]:
         """Refresh the API catalog by scanning application routes and syncing them to the database."""
-        route_definitions = build_api_catalog_route_definitions()
-        await api_repository.sync_routes(route_definitions)
+        result = await api_admin_service.refresh_api_catalog(build_api_catalog_route_definitions())
         logger.info("API metadata refreshed")
+        return result
 
-    async def get_all_tags(self):
-        """Return all API tags."""
-        try:
-            # Collect all unique tags.
-            apis = await Api.all()
-            tags = set()
-            for api in apis:
-                if api.tags:
-                    tags.add(api.tags)
-            return sorted(list(tags))
-        except Exception as e:
-            logger.error(f"Failed to fetch API tags: {str(e)}")
-            return []
-
-    async def _delete_api_permission(self, api_obj):
-        """Delete the permission record for an API. Kept as a no-op for compatibility after permission simplification."""
-        # The permission system has been removed. This method remains as a compatibility no-op.
-        logger.debug(f"API deleted: {api_obj.method} {api_obj.path} (permission system simplified)")
+    async def get_all_tags(self) -> list[str]:
+        """Return all API tag names."""
+        tag_items = await api_admin_service.get_api_tags()
+        return [str(item["value"]) for item in tag_items if item.get("value")]
 
 
 api_controller = ApiController()

@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from collections import Counter
+from datetime import datetime, time, timedelta
+from typing import Any
+
+from tortoise.expressions import Q
+from tortoise.functions import Avg, Count
+
+from app.core.exceptions import InvalidParameterError, RecordNotFoundError
+from app.models.admin import AuditLog
+
+AUDIT_LOG_LIST_FIELDS = (
+    "id",
+    "request_id",
+    "user_id",
+    "username",
+    "module",
+    "summary",
+    "method",
+    "path",
+    "route_path",
+    "status",
+    "response_code",
+    "response_time",
+    "error_msg",
+    "ip_address",
+    "operation_type",
+    "log_level",
+    "created_at",
+)
+
+AUDIT_LOG_DETAIL_FIELDS = AUDIT_LOG_LIST_FIELDS + (
+    "query_params",
+    "request_body",
+    "request_headers",
+    "response_body",
+    "response_headers",
+    "user_agent",
+    "updated_at",
+)
+
+AUDIT_LOG_EXPORT_FIELDS = AUDIT_LOG_LIST_FIELDS + ("updated_at",)
+
+SLOW_REQUEST_THRESHOLD_MS = 500
+
+
+def encode_audit_cursor(created_at: Any, log_id: int) -> str:
+    created_at_value = created_at if isinstance(created_at, str) else created_at.isoformat()
+    payload = json.dumps({"created_at": created_at_value, "id": int(log_id)}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("utf-8")
+
+
+def decode_audit_cursor(cursor: str) -> tuple[datetime, int]:
+    try:
+        payload = base64.urlsafe_b64decode(cursor.encode("utf-8")).decode("utf-8")
+        parsed = json.loads(payload)
+        return datetime.fromisoformat(parsed["created_at"]), int(parsed["id"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        raise InvalidParameterError("无效的分页游标") from None
+
+
+class AuditLogRepository:
+    def __init__(self) -> None:
+        self.model = AuditLog
+
+    @staticmethod
+    def build_query_filter(
+        *,
+        request_id: str = "",
+        username: str = "",
+        module: str = "",
+        modules: str = "",
+        method: str = "",
+        path: str = "",
+        summary: str = "",
+        status: int | None = None,
+        status_group: str = "",
+        ip_address: str = "",
+        operation_type: str = "",
+        log_level: str = "",
+        keyword: str = "",
+        min_response_time: int | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> Q:
+        q = Q(is_deleted=False)
+
+        if keyword and keyword.strip():
+            kw = keyword.strip()
+            q &= (
+                Q(path__icontains=kw)
+                | Q(summary__icontains=kw)
+                | Q(username__icontains=kw)
+                | Q(module__icontains=kw)
+                | Q(ip_address__icontains=kw)
+                | Q(request_id__icontains=kw)
+                | Q(error_msg__icontains=kw)
+            )
+        if request_id and request_id.strip():
+            q &= Q(request_id__icontains=request_id.strip())
+        if username and username.strip():
+            q &= Q(username__icontains=username.strip())
+        if modules and modules.strip():
+            module_values = [item.strip() for item in modules.split(",") if item.strip()]
+            normalized_values: list[str] = []
+            include_empty = False
+            for val in module_values:
+                if val == "基础模块":
+                    include_empty = True
+                    normalized_values.append(val)
+                else:
+                    normalized_values.append(val)
+            if include_empty:
+                q &= Q(module__in=[*normalized_values, ""])
+            elif normalized_values:
+                q &= Q(module__in=normalized_values)
+        elif module and module.strip():
+            q &= Q(module__icontains=module.strip())
+
+        if method and method.strip() and method.strip().lower() != "all":
+            q &= Q(method=method.strip().upper())
+        if path and path.strip():
+            q &= Q(path__icontains=path.strip())
+        if summary and summary.strip():
+            q &= Q(summary__icontains=summary.strip())
+        if ip_address and ip_address.strip():
+            q &= Q(ip_address__icontains=ip_address.strip())
+        if operation_type and operation_type.strip() and operation_type.strip().lower() != "all":
+            q &= Q(operation_type__icontains=operation_type.strip())
+        if log_level and log_level.strip() and log_level.strip().lower() != "all":
+            q &= Q(log_level=log_level.strip().lower())
+
+        if status is not None:
+            q &= Q(status=status)
+        elif status_group and status_group.strip() and status_group.strip().lower() != "all":
+            normalized_group = status_group.strip().lower()
+            if normalized_group == "2xx":
+                q &= Q(status__gte=200, status__lt=300)
+            elif normalized_group == "3xx":
+                q &= Q(status__gte=300, status__lt=400)
+            elif normalized_group == "4xx":
+                q &= Q(status__gte=400, status__lt=500)
+            elif normalized_group == "5xx":
+                q &= Q(status__gte=500)
+            elif normalized_group in {"abnormal", "failed", "error"}:
+                q &= Q(status__gte=400)
+
+        if min_response_time is not None and min_response_time > 0:
+            q &= Q(response_time__gte=min_response_time)
+
+        if start_time and end_time:
+            q &= Q(created_at__range=[start_time, end_time])
+        elif start_time:
+            q &= Q(created_at__gte=start_time)
+        elif end_time:
+            q &= Q(created_at__lte=end_time)
+
+        return q
+
+    async def list_available_modules(self) -> list[dict[str, Any]]:
+        rows = (
+            await self.model.filter(is_deleted=False)
+            .annotate(count=Count("id"))
+            .group_by("module")
+            .values("module", "count")
+        )
+        counter: Counter[str] = Counter()
+        for row in rows:
+            label = (row.get("module") or "").strip() or "基础模块"
+            counter[label] += int(row.get("count") or 0)
+        return [
+            {"label": name, "value": name, "count": count}
+            for name, count in sorted(counter.items(), key=lambda item: (-item[1], item[0]))
+        ]
+
+    async def _compute_filter_summary(self, base_q: Q, total: int) -> dict[str, int | float]:
+        if total <= 0:
+            return {
+                "total": 0,
+                "success_count": 0,
+                "client_error_count": 0,
+                "server_error_count": 0,
+                "abnormal_count": 0,
+                "slow_count": 0,
+                "avg_response_time": 0,
+            }
+
+        client_error_count, server_error_count, slow_count, avg_rows = await asyncio.gather(
+            self.model.filter(base_q & Q(status__gte=400, status__lt=500)).count(),
+            self.model.filter(base_q & Q(status__gte=500)).count(),
+            self.model.filter(base_q & Q(response_time__gte=SLOW_REQUEST_THRESHOLD_MS)).count(),
+            self.model.filter(base_q).annotate(avg_rt=Avg("response_time")).values("avg_rt"),
+        )
+        abnormal_count = client_error_count + server_error_count
+        success_count = max(0, total - abnormal_count)
+        raw_avg = avg_rows[0].get("avg_rt") if avg_rows else 0
+        avg_response_time = round(float(raw_avg or 0), 1)
+
+        return {
+            "total": total,
+            "success_count": success_count,
+            "client_error_count": client_error_count,
+            "server_error_count": server_error_count,
+            "abnormal_count": abnormal_count,
+            "slow_count": slow_count,
+            "avg_response_time": avg_response_time,
+        }
+
+    async def list_logs(
+        self,
+        *,
+        page_size: int,
+        cursor: str | None,
+        base_q: Q,
+    ) -> dict[str, Any]:
+        paged_q = base_q
+        if cursor:
+            cursor_created_at, cursor_id = decode_audit_cursor(cursor)
+            paged_q = base_q & (
+                Q(created_at__lt=cursor_created_at) | (Q(created_at=cursor_created_at) & Q(id__lt=cursor_id))
+            )
+
+        total, rows, available_modules = await asyncio.gather(
+            self.model.filter(base_q).count(),
+            self.model.filter(paged_q)
+            .order_by("-created_at", "-id")
+            .limit(page_size + 1)
+            .values(*AUDIT_LOG_LIST_FIELDS),
+            self.list_available_modules(),
+        )
+
+        has_more = len(rows) > page_size
+        data = rows[:page_size]
+        next_cursor = encode_audit_cursor(data[-1]["created_at"], data[-1]["id"]) if has_more and data else None
+        summary = await self._compute_filter_summary(base_q, total)
+
+        return {
+            "data": data,
+            "total": total,
+            "page_size": page_size,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+            "summary": summary,
+            "available_modules": available_modules,
+        }
+
+    async def get_detail(self, log_id: int) -> dict[str, Any]:
+        detail_rows = await self.model.filter(id=log_id, is_deleted=False).limit(1).values(*AUDIT_LOG_DETAIL_FIELDS)
+        if not detail_rows:
+            raise RecordNotFoundError("日志不存在")
+        return detail_rows[0]
+
+    async def list_actor_timeline(
+        self,
+        *,
+        current_log_id: int,
+        user_id: int,
+        username: str,
+        ip_address: str,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        actor_q = Q(is_deleted=False)
+        if user_id and user_id > 0:
+            actor_q &= Q(user_id=user_id)
+        elif username:
+            actor_q &= Q(username=username)
+        elif ip_address:
+            actor_q &= Q(ip_address=ip_address)
+        else:
+            return []
+
+        rows = (
+            await self.model.filter(actor_q)
+            .order_by("-created_at", "-id")
+            .limit(limit)
+            .values(
+                "id",
+                "request_id",
+                "method",
+                "path",
+                "module",
+                "summary",
+                "operation_type",
+                "status",
+                "response_time",
+                "error_msg",
+                "created_at",
+            )
+        )
+        for row in rows:
+            row["is_current"] = row["id"] == current_log_id
+        return rows
+
+    async def soft_delete(self, log_id: int) -> None:
+        updated = await self.model.filter(id=log_id, is_deleted=False).update(is_deleted=True)
+        if not updated:
+            raise RecordNotFoundError("日志不存在")
+
+    async def batch_soft_delete(self, log_ids: list[int]) -> int:
+        unique_ids = sorted({int(item) for item in log_ids if item is not None})
+        if not unique_ids:
+            raise InvalidParameterError("请提供要删除的日志ID")
+        return await self.model.filter(id__in=unique_ids, is_deleted=False).update(is_deleted=True)
+
+    async def clear_logs(self, days: int | None = None) -> int:
+        q = Q(is_deleted=False)
+        if days is not None:
+            if days < 1:
+                raise InvalidParameterError("清理天数必须大于或等于 1")
+            cutoff = datetime.now() - timedelta(days=days)
+            q &= Q(created_at__lt=cutoff)
+        return await self.model.filter(q).update(is_deleted=True)
+
+    async def list_for_export(self, base_q: Q, *, limit: int = 50000) -> list[dict[str, Any]]:
+        return (
+            await self.model.filter(base_q).order_by("-created_at", "-id").limit(limit).values(*AUDIT_LOG_EXPORT_FIELDS)
+        )
+
+    async def get_statistics(self, days: int = 7) -> dict[str, Any]:
+        bounded_days = max(1, min(days, 30))
+        daily_counts = await self.model.get_logs_statistics(bounded_days)
+
+        today_start = datetime.combine(datetime.now().date(), time.min)
+        window_start = today_start - timedelta(days=bounded_days - 1)
+        window_end = today_start + timedelta(days=1)
+
+        rows = await self.model.filter(
+            created_at__gte=window_start,
+            created_at__lt=window_end,
+            is_deleted=False,
+        ).values("module", "operation_type", "status", "response_time")
+
+        module_counter = Counter((row.get("module") or "基础模块") for row in rows)
+        operation_counter = Counter((row.get("operation_type") or "其他") for row in rows)
+        abnormal_count = sum(1 for row in rows if (row.get("status") or 0) >= 400)
+        slow_count = sum(1 for row in rows if (row.get("response_time") or 0) >= SLOW_REQUEST_THRESHOLD_MS)
+        avg_rt = round(sum(int(row.get("response_time") or 0) for row in rows) / len(rows), 1) if rows else 0
+
+        return {
+            **daily_counts,
+            "daily_counts": daily_counts,
+            "summary": {
+                "days": bounded_days,
+                "total": len(rows),
+                "abnormal_count": abnormal_count,
+                "slow_count": slow_count,
+                "avg_response_time": avg_rt,
+                "top_modules": [{"module": name, "count": count} for name, count in module_counter.most_common(10)],
+                "top_operations": [
+                    {"operation_type": name, "count": count} for name, count in operation_counter.most_common(10)
+                ],
+            },
+        }
+
+
+audit_log_repository = AuditLogRepository()

@@ -1,0 +1,399 @@
+from __future__ import annotations
+
+import asyncio
+import csv
+import json
+import re
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from app.core.exceptions import AuthorizationError, InvalidParameterError, RecordNotFoundError
+from app.models.admin import User
+from app.repositories.audit_log_repository import audit_log_repository
+from app.schemas.audit_logs import AuditLogExportRequest
+from app.utils.log_control import logger
+
+AUDIT_EXPORT_DIR = Path("./exports/auditlogs")
+AUDIT_EXPORT_RETENTION_SECONDS = 24 * 60 * 60
+SAFE_EXPORT_FILENAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]+\.csv$")
+
+EXPORT_FIELD_MAP: tuple[tuple[str, str], ...] = (
+    ("ID", "id"),
+    ("请求追踪ID", "request_id"),
+    ("用户ID", "user_id"),
+    ("用户名", "username"),
+    ("功能模块", "module"),
+    ("请求描述", "summary"),
+    ("请求方法", "method"),
+    ("请求路径", "path"),
+    ("路由模板", "route_path"),
+    ("HTTP状态码", "status"),
+    ("业务状态码", "response_code"),
+    ("响应时间(ms)", "response_time"),
+    ("异常诊断摘要", "error_msg"),
+    ("IP地址", "ip_address"),
+    ("操作类型", "operation_type"),
+    ("日志级别", "log_level"),
+    ("创建时间", "created_at"),
+    ("更新时间", "updated_at"),
+)
+
+
+def parse_user_agent(ua: str) -> dict[str, str]:
+    raw = (ua or "").strip()
+    if not raw:
+        return {
+            "browser": "未知客户端",
+            "os": "未知系统",
+            "device": "未知设备",
+            "client_type": "unknown",
+            "raw": "",
+        }
+
+    lowered = raw.lower()
+
+    # Detect CLI / SDK / Automation clients first.
+    cli_patterns: tuple[tuple[str, str], ...] = (
+        (r"curl/([\d.]+)", "cURL"),
+        (r"python-httpx/([\d.]+)", "Python HTTPX"),
+        (r"python-requests/([\d.]+)", "Python Requests"),
+        (r"aiohttp/([\d.]+)", "Python aiohttp"),
+        (r"postmanruntime/([\d.]+)", "Postman"),
+        (r"apifox/([\d.]+)", "Apifox"),
+        (r"insomnia/([\d.]+)", "Insomnia"),
+        (r"axios/([\d.]+)", "Axios"),
+        (r"node-fetch/([\d.]+)", "Node Fetch"),
+        (r"undici", "Node Undici"),
+        (r"testclient", "FastAPI TestClient"),
+    )
+    for pattern, label in cli_patterns:
+        match = re.search(pattern, lowered)
+        if match:
+            version = f" {match.group(1)}" if match.lastindex else ""
+            return {
+                "browser": f"{label}{version}",
+                "os": "API / 脚本运行环境",
+                "device": "命令行 / SDK",
+                "client_type": "cli",
+                "raw": raw,
+            }
+
+    if any(bot in lowered for bot in ("bot", "spider", "crawler", "headless")):
+        return {
+            "browser": "自动化脚本 / 爬虫",
+            "os": "自动化环境",
+            "device": "Bot / Headless",
+            "client_type": "bot",
+            "raw": raw,
+        }
+
+    # Operating system detection.
+    os_name = "未知系统"
+    if "windows nt 10.0" in lowered:
+        os_name = "Windows 10 / 11"
+    elif "windows nt" in lowered:
+        os_name = "Windows"
+    elif "android" in lowered:
+        m = re.search(r"android\s+([\d.]+)", lowered)
+        os_name = f"Android {m.group(1)}" if m else "Android"
+    elif "iphone" in lowered or "ipad" in lowered or "cpu os" in lowered:
+        os_name = "iOS / iPadOS"
+    elif "mac os x" in lowered or "macintosh" in lowered:
+        os_name = "macOS"
+    elif "linux" in lowered:
+        os_name = "Linux"
+
+    # Browser detection (order matters: Edge/Opera before Chrome, Chrome before Safari).
+    browser = "浏览器"
+    browser_rules: tuple[tuple[str, str], ...] = (
+        (r"edg/([\d.]+)", "Microsoft Edge"),
+        (r"opr/([\d.]+)", "Opera"),
+        (r"firefox/([\d.]+)", "Firefox"),
+        (r"chrome/([\d.]+)", "Chrome"),
+        (r"version/([\d.]+).*safari", "Safari"),
+    )
+    for pattern, name in browser_rules:
+        match = re.search(pattern, lowered)
+        if match:
+            major = match.group(1).split(".")[0]
+            browser = f"{name} {major}"
+            break
+
+    device = "移动端" if any(k in lowered for k in ("mobile", "android", "iphone", "ipad")) else "桌面端"
+    return {
+        "browser": browser,
+        "os": os_name,
+        "device": device,
+        "client_type": "browser",
+        "raw": raw,
+    }
+
+
+def diagnose_status(status: int, response_code: int | None, error_msg: str) -> dict[str, str]:
+    effective_code = response_code if (response_code and response_code >= 400) else status
+    if effective_code >= 500:
+        return {
+            "level": "error",
+            "category": "服务端异常 (5xx)",
+            "hint": "后端执行过程中出现未预期错误或下游依赖故障，建议结合请求追踪 ID 在服务端错误日志中排查堆栈。",
+            "message": error_msg or "服务器内部错误",
+        }
+    if effective_code == 429:
+        return {
+            "level": "warning",
+            "category": "触发访问限流 (429)",
+            "hint": "该来源 IP 或账号在窗口期内的请求频率超过安全策略上限。",
+            "message": error_msg or "请求过于频繁，已被限流拦截",
+        }
+    if effective_code == 422 or effective_code == 400:
+        return {
+            "level": "warning",
+            "category": "参数或业务校验未通过",
+            "hint": "客户端传入的参数不满足字段约束或业务规则，请核对请求查询参数与请求体载荷。",
+            "message": error_msg or "请求参数或业务校验失败",
+        }
+    if effective_code == 403:
+        return {
+            "level": "warning",
+            "category": "权限不足或访问受限 (403)",
+            "hint": "当前角色未授予该接口权限、账号被禁用，或来源 IP 不在白名单内。",
+            "message": error_msg or "当前操作被权限控制器拒绝",
+        }
+    if effective_code == 401:
+        return {
+            "level": "warning",
+            "category": "身份认证失效 (401)",
+            "hint": "请求缺少有效访问令牌、令牌已过期，或用户会话版本已变更。",
+            "message": error_msg or "未授权访问或登录状态已过期",
+        }
+    if effective_code == 404:
+        return {
+            "level": "warning",
+            "category": "目标资源不存在 (404)",
+            "hint": "请求的记录已删除或接口路径不存在。",
+            "message": error_msg or "请求的资源不存在",
+        }
+    if effective_code >= 400:
+        return {
+            "level": "warning",
+            "category": f"客户端请求异常 ({effective_code})",
+            "hint": "请求未能通过前置检查，请核对入参和权限上下文。",
+            "message": error_msg or "请求处理失败",
+        }
+    return {
+        "level": "info",
+        "category": "请求正常完成",
+        "hint": "接口正常响应并通过业务校验。",
+        "message": "",
+    }
+
+
+def _estimate_json_bytes(value: Any) -> int:
+    if value is None:
+        return 0
+    try:
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+    except Exception:
+        return len(str(value).encode("utf-8"))
+
+
+def _prune_expired_exports(export_dir: Path, retention_seconds: int = AUDIT_EXPORT_RETENTION_SECONDS) -> None:
+    if not export_dir.exists():
+        return
+    cutoff = time.time() - retention_seconds
+    for candidate in export_dir.glob("auditlog_export_*.csv"):
+        try:
+            if candidate.is_file() and candidate.stat().st_mtime < cutoff:
+                candidate.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _write_export_csv_sync(export_path: Path, rows: list[dict[str, Any]]) -> None:
+    export_path.parent.mkdir(parents=True, exist_ok=True)
+    _prune_expired_exports(export_path.parent)
+
+    fieldnames = [display_name for display_name, _ in EXPORT_FIELD_MAP]
+    with export_path.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            csv_row: dict[str, Any] = {}
+            for display_name, field_name in EXPORT_FIELD_MAP:
+                value = row.get(field_name)
+                if field_name in ("created_at", "updated_at") and isinstance(value, datetime):
+                    value = value.strftime("%Y-%m-%d %H:%M:%S")
+                csv_row[display_name] = value
+            writer.writerow(csv_row)
+
+
+class AuditLogService:
+    @staticmethod
+    def ensure_superuser(actor: User, detail: str = "权限不足，只有超级管理员可以管理审计日志") -> None:
+        if not getattr(actor, "is_superuser", False):
+            raise AuthorizationError(detail)
+
+    async def list_audit_logs(
+        self,
+        *,
+        page_size: int = 100,
+        cursor: str | None = None,
+        request_id: str = "",
+        username: str = "",
+        module: str = "",
+        modules: str = "",
+        method: str = "",
+        path: str = "",
+        summary: str = "",
+        status: int | None = None,
+        status_group: str = "",
+        ip_address: str = "",
+        operation_type: str = "",
+        log_level: str = "",
+        keyword: str = "",
+        min_response_time: int | None = None,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> dict[str, Any]:
+        if start_time and end_time and start_time > end_time:
+            raise InvalidParameterError("开始时间不能晚于结束时间")
+
+        base_q = audit_log_repository.build_query_filter(
+            request_id=request_id,
+            username=username,
+            module=module,
+            modules=modules,
+            method=method,
+            path=path,
+            summary=summary,
+            status=status,
+            status_group=status_group,
+            ip_address=ip_address,
+            operation_type=operation_type,
+            log_level=log_level,
+            keyword=keyword,
+            min_response_time=min_response_time,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        return await audit_log_repository.list_logs(
+            page_size=page_size,
+            cursor=cursor,
+            base_q=base_q,
+        )
+
+    async def get_audit_log_detail(self, log_id: int) -> dict[str, Any]:
+        detail = await audit_log_repository.get_detail(log_id)
+        recent_actor_logs = await audit_log_repository.list_actor_timeline(
+            current_log_id=int(detail["id"]),
+            user_id=int(detail.get("user_id") or 0),
+            username=str(detail.get("username") or ""),
+            ip_address=str(detail.get("ip_address") or ""),
+        )
+        client_info = parse_user_agent(str(detail.get("user_agent") or ""))
+        diagnosis = diagnose_status(
+            int(detail.get("status") or 0),
+            detail.get("response_code"),
+            str(detail.get("error_msg") or ""),
+        )
+        payload_meta = {
+            "query_param_count": len(detail["query_params"]) if isinstance(detail.get("query_params"), dict) else 0,
+            "request_header_count": (
+                len(detail["request_headers"]) if isinstance(detail.get("request_headers"), dict) else 0
+            ),
+            "response_header_count": (
+                len(detail["response_headers"]) if isinstance(detail.get("response_headers"), dict) else 0
+            ),
+            "request_body_bytes": _estimate_json_bytes(detail.get("request_body")),
+            "response_body_bytes": _estimate_json_bytes(detail.get("response_body")),
+        }
+
+        return {
+            **detail,
+            "client_info": client_info,
+            "diagnosis": diagnosis,
+            "payload_meta": payload_meta,
+            "recent_actor_logs": recent_actor_logs,
+        }
+
+    async def delete_audit_log(self, log_id: int, *, actor: User) -> None:
+        self.ensure_superuser(actor, "权限不足，只有超级管理员可以删除日志")
+        await audit_log_repository.soft_delete(log_id)
+
+    async def batch_delete_audit_logs(self, log_ids: list[int], *, actor: User) -> int:
+        self.ensure_superuser(actor, "权限不足，只有超级管理员可以删除日志")
+        if not log_ids:
+            raise InvalidParameterError("请提供要删除的日志ID")
+        return await audit_log_repository.batch_soft_delete(log_ids)
+
+    async def clear_audit_logs(self, *, days: int | None, actor: User) -> int:
+        self.ensure_superuser(actor, "权限不足，只有超级管理员可以清空日志")
+        return await audit_log_repository.clear_logs(days)
+
+    async def export_audit_logs(self, payload: AuditLogExportRequest) -> dict[str, Any]:
+        if payload.start_time and payload.end_time and payload.start_time > payload.end_time:
+            raise InvalidParameterError("开始时间不能晚于结束时间")
+
+        base_q = audit_log_repository.build_query_filter(
+            request_id=payload.request_id,
+            username=payload.username,
+            module=payload.module,
+            modules=payload.modules,
+            method=payload.method,
+            path=payload.path,
+            summary=payload.summary,
+            status=payload.status,
+            status_group=payload.status_group,
+            ip_address=payload.ip_address,
+            operation_type=payload.operation_type,
+            log_level=payload.log_level,
+            keyword=payload.keyword,
+            min_response_time=payload.min_response_time,
+            start_time=payload.start_time,
+            end_time=payload.end_time,
+        )
+        rows = await audit_log_repository.list_for_export(base_q)
+
+        timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        short_id = uuid.uuid4().hex[:6]
+        export_file = f"auditlog_export_{timestamp}_{short_id}.csv"
+        export_path = AUDIT_EXPORT_DIR / export_file
+
+        try:
+            await asyncio.to_thread(_write_export_csv_sync, export_path, rows)
+        except Exception as exc:
+            logger.exception(f"Failed to export audit logs to CSV: {exc}")
+            raise
+
+        return {
+            "filename": export_file,
+            "count": len(rows),
+            "ready": True,
+        }
+
+    def resolve_export_file_path(self, filename: str) -> Path:
+        if (
+            not filename
+            or ".." in filename
+            or "/" in filename
+            or "\\" in filename
+            or not SAFE_EXPORT_FILENAME_PATTERN.fullmatch(filename)
+        ):
+            raise InvalidParameterError("无效的文件名")
+
+        export_root = AUDIT_EXPORT_DIR.resolve()
+        file_path = (AUDIT_EXPORT_DIR / filename).resolve()
+        if export_root not in file_path.parents:
+            raise InvalidParameterError("无效的文件名")
+        if not file_path.is_file():
+            raise RecordNotFoundError("文件不存在或已被删除")
+        return file_path
+
+    async def get_audit_log_statistics(self, days: int = 7) -> dict[str, Any]:
+        return await audit_log_repository.get_statistics(days)
+
+
+audit_log_service = AuditLogService()

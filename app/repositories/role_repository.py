@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from collections.abc import Iterable
 from typing import TypedDict
 
 from tortoise.expressions import Q
@@ -73,6 +75,35 @@ class RoleRepository(BaseRepository[Role, RoleCreate, RoleUpdate]):
             "menu_paths": sorted(menu_paths),
             "api_ids": sorted(api_ids),
         }
+
+    async def count_roles_by_api_id(self) -> dict[int, int]:
+        rows = await self.model.all().values_list("api_ids", flat=True)
+        counter: Counter[int] = Counter()
+        for api_ids in rows:
+            if not api_ids:
+                continue
+            for raw_id in set(api_ids):
+                try:
+                    counter[int(raw_id)] += 1
+                except (TypeError, ValueError):
+                    continue
+        return dict(counter)
+
+    async def remove_api_ids(self, api_ids: Iterable[int]) -> int:
+        target_ids = {int(api_id) for api_id in api_ids}
+        if not target_ids:
+            return 0
+
+        roles = await self.model.all()
+        updated_roles = 0
+        for role in roles:
+            current_ids = [int(item) for item in (role.api_ids or [])]
+            next_ids = [item for item in current_ids if item not in target_ids]
+            if len(next_ids) != len(current_ids):
+                role.api_ids = next_ids
+                await role.save(update_fields=["api_ids", "updated_at"])
+                updated_roles += 1
+        return updated_roles
 
 
 role_repository = RoleRepository()

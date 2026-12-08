@@ -38,6 +38,7 @@ class Api(BaseModel, TimestampMixin):
     method = fields.CharEnumField(MethodType, description="请求方法", db_index=True)
     summary = fields.CharField(max_length=500, description="请求简介", db_index=True)
     tags = fields.CharField(max_length=100, description="API标签", db_index=True)
+    is_customized = fields.BooleanField(default=False, description="是否自定义描述或模块标签", db_index=True)
 
     class Meta:
         table = "sys_api"
@@ -53,16 +54,23 @@ class RateLimitBucket(BaseModel, TimestampMixin):
 
 
 class AuditLog(BaseModel, TimestampMixin):
+    request_id = fields.CharField(max_length=64, default="", description="请求追踪ID", db_index=True)
     user_id = fields.IntField(description="用户ID", db_index=True)
     username = fields.CharField(max_length=64, default="", description="用户名称", db_index=True)
     module = fields.CharField(max_length=64, default="", description="功能模块", db_index=True)
     summary = fields.CharField(max_length=128, default="", description="请求描述", db_index=True)
     method = fields.CharField(max_length=10, default="", description="请求方法", db_index=True)
     path = fields.CharField(max_length=255, default="", description="请求路径", db_index=True)
+    route_path = fields.CharField(max_length=255, default="", description="匹配路由模板", db_index=True)
     status = fields.IntField(default=-1, description="状态码", db_index=True)
+    response_code = fields.IntField(null=True, description="业务响应码", db_index=True)
     response_time = fields.IntField(default=0, description="响应时间(单位ms)", db_index=True)
-    request_args = fields.JSONField(null=True, description="请求参数")
+    query_params = fields.JSONField(null=True, description="URL查询参数")
+    request_body = fields.JSONField(null=True, description="请求体载荷")
+    request_headers = fields.JSONField(null=True, description="脱敏请求头快照")
     response_body = fields.JSONField(null=True, description="返回数据")
+    response_headers = fields.JSONField(null=True, description="关键响应头快照")
+    error_msg = fields.CharField(max_length=500, default="", description="业务错误或异常诊断摘要")
     ip_address = fields.CharField(max_length=64, default="", description="IP地址", db_index=True)
     user_agent = fields.CharField(max_length=512, default="", description="用户代理", db_index=True)
     operation_type = fields.CharField(max_length=32, default="", description="操作类型", db_index=True)
@@ -84,16 +92,23 @@ class AuditLog(BaseModel, TimestampMixin):
         """Convert the model to a dictionary."""
         return {
             "id": self.id,
+            "request_id": self.request_id,
             "user_id": self.user_id,
             "username": self.username,
             "module": self.module,
             "summary": self.summary,
             "method": self.method,
             "path": self.path,
+            "route_path": self.route_path,
             "status": self.status,
+            "response_code": self.response_code,
             "response_time": self.response_time,
-            "request_args": self.request_args,
+            "query_params": self.query_params,
+            "request_body": self.request_body,
+            "request_headers": self.request_headers,
             "response_body": self.response_body,
+            "response_headers": self.response_headers,
+            "error_msg": self.error_msg,
             "ip_address": self.ip_address,
             "user_agent": self.user_agent,
             "operation_type": self.operation_type,
@@ -116,26 +131,31 @@ class AuditLog(BaseModel, TimestampMixin):
 
     @classmethod
     async def get_logs_statistics(cls, days=7):
-        """Return log statistics for the most recent `n` days."""
+        """Return log statistics for the most recent `n` days in a single query."""
         import datetime
 
         today = datetime.date.today()
         start_date = today - datetime.timedelta(days=days - 1)
+        start_dt = datetime.datetime.combine(start_date, datetime.time.min)
+        end_dt = datetime.datetime.combine(today + datetime.timedelta(days=1), datetime.time.min)
 
-        result = {}
-        for i in range(days):
-            current_date = start_date + datetime.timedelta(days=i)
-            next_date = current_date + datetime.timedelta(days=1)
-            count = await cls.filter(
-                created_at__gte=current_date.strftime("%Y-%m-%d"),
-                created_at__lt=next_date.strftime("%Y-%m-%d"),
-                is_deleted=False,
-            ).count()
-            result[current_date.strftime("%Y-%m-%d")] = count
+        result = {(start_date + datetime.timedelta(days=i)).strftime("%Y-%m-%d"): 0 for i in range(days)}
+        timestamps = await cls.filter(
+            created_at__gte=start_dt,
+            created_at__lt=end_dt,
+            is_deleted=False,
+        ).values_list("created_at", flat=True)
+
+        for ts in timestamps:
+            if not ts:
+                continue
+            date_key = ts.strftime("%Y-%m-%d") if hasattr(ts, "strftime") else str(ts)[:10]
+            if date_key in result:
+                result[date_key] += 1
 
         return result
 
     @classmethod
     async def batch_delete(cls, ids):
         """Soft-delete logs in batch."""
-        return await cls.filter(id__in=ids).update(is_deleted=True)
+        return await cls.filter(id__in=ids, is_deleted=False).update(is_deleted=True)

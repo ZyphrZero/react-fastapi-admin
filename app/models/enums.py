@@ -12,8 +12,10 @@ class EnumBase(Enum):
 
 
 class StrEnum(str, Enum):
-    """StrEnum implementation compatible with Python 3.10."""
-    pass
+    """StrEnum implementation compatible with Python 3.10+."""
+
+    def __str__(self) -> str:
+        return str(self.value)
 
 
 class MethodType(StrEnum):
@@ -22,9 +24,3 @@ class MethodType(StrEnum):
     PUT = "PUT"
     DELETE = "DELETE"
     PATCH = "PATCH"
-
-
-
-
-
-

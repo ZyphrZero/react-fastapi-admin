@@ -203,9 +203,7 @@ class PermissionControl:
     def resolve_route_path(cls, request: Request) -> str:
         # FastAPI 0.165+ keeps scope["route"] as the unprefixed leaf APIRoute when mounted via include_router.
         fastapi_scope = request.scope.get("fastapi")
-        effective_context = (
-            fastapi_scope.get("effective_route_context") if isinstance(fastapi_scope, dict) else None
-        )
+        effective_context = fastapi_scope.get("effective_route_context") if isinstance(fastapi_scope, dict) else None
         effective_path = getattr(effective_context, "path_format", None)
         if effective_path:
             return effective_path
@@ -214,7 +212,7 @@ class PermissionControl:
         app = request.scope.get("app")
         if app is not None and hasattr(app, "routes"):
             route_path = get_route_path(request.scope)
-            for candidate in api_repository.iter_api_routes(app.routes):
+            for candidate in api_repository.get_cached_app_routes(app):
                 if (
                     route is not None
                     and candidate.original_route is route

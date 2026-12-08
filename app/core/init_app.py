@@ -40,7 +40,7 @@ def make_middlewares() -> list[Middleware]:
     middleware.append(
         Middleware(
             HttpAuditLogMiddleware,
-            methods=["GET", "POST", "PUT", "DELETE"],
+            methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
             exclude_paths=[
                 "/health",
                 "/docs",
