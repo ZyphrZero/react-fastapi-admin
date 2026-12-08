@@ -137,8 +137,15 @@ const ApiManagement = () => {
   }, [handleError])
 
   useEffect(() => {
-    void fetchApis(1, DEFAULT_PAGE_SIZE, {})
-    void fetchAllTags()
+    let active = true
+    void Promise.resolve().then(() => {
+      if (!active) return
+      void fetchApis(1, DEFAULT_PAGE_SIZE, {})
+      void fetchAllTags()
+    })
+    return () => {
+      active = false
+    }
   }, [fetchAllTags, fetchApis])
 
   const handleSearch = async (event) => {

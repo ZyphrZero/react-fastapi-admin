@@ -306,7 +306,14 @@ const SystemSettings = () => {
   }, [handleError])
 
   useEffect(() => {
-    void fetchSystemSettings()
+    let active = true
+    void Promise.resolve().then(() => {
+      if (!active) return
+      void fetchSystemSettings()
+    })
+    return () => {
+      active = false
+    }
   }, [fetchSystemSettings])
 
   const updateApplicationField = (field, value) => {

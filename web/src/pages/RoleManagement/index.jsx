@@ -189,8 +189,15 @@ const RoleManagement = () => {
   }, [handleError])
 
   useEffect(() => {
-    void fetchRoles(1, DEFAULT_PAGE_SIZE, {})
-    void fetchPermissionOptions()
+    let active = true
+    void Promise.resolve().then(() => {
+      if (!active) return
+      void fetchRoles(1, DEFAULT_PAGE_SIZE, {})
+      void fetchPermissionOptions()
+    })
+    return () => {
+      active = false
+    }
   }, [fetchPermissionOptions, fetchRoles])
 
   const handleSearch = async (event) => {

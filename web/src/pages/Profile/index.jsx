@@ -131,7 +131,14 @@ const Profile = () => {
   }, [handleError])
 
   useEffect(() => {
-    void fetchUserInfo()
+    let active = true
+    void Promise.resolve().then(() => {
+      if (!active) return
+      void fetchUserInfo()
+    })
+    return () => {
+      active = false
+    }
   }, [fetchUserInfo])
 
   const profileSummary = useMemo(

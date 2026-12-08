@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ActivityIcon,
   ShieldCheckIcon,
@@ -6,18 +6,6 @@ import {
   WaypointsIcon,
   WebhookIcon,
 } from 'lucide-react'
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  LabelList,
-  ReferenceLine,
-  XAxis,
-  YAxis,
-} from 'recharts'
 
 import api from '@/api'
 import { Badge } from '@/components/ui/badge'
@@ -29,6 +17,13 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import {
+  EChart,
+  createLinearGradient,
+  escapeChartHtml,
+  resolveCssColor,
+  useChartThemeMode,
+} from '@/components/ui/chart'
+import {
   Empty,
   EmptyDescription,
   EmptyHeader,
@@ -36,7 +31,6 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import {
   Table,
   TableBody,
@@ -100,24 +94,6 @@ const formatShortDateLabel = (value) => {
   }
 
   return value
-}
-
-const trendChartConfig = {
-  count: {
-    label: '操作量',
-    color: 'var(--color-chart-1)',
-  },
-  average: {
-    label: '日均基线',
-    color: 'var(--color-chart-4)',
-  },
-}
-
-const distributionChartConfig = {
-  count: {
-    label: '记录数',
-    color: 'var(--color-chart-2)',
-  },
 }
 
 const truncateAxisLabel = (value, maxLength = 10) => {
@@ -222,6 +198,107 @@ const DashboardSkeleton = () => (
 )
 
 const TrendLineChart = ({ items }) => {
+  const themeMode = useChartThemeMode()
+
+  const totalCount = items.reduce((sum, item) => sum + item.count, 0)
+  const averageCount = items.length ? Math.round(totalCount / items.length) : 0
+  const peakItem = items.reduce((currentPeak, item) => {
+    if (!currentPeak || item.count > currentPeak.count) {
+      return item
+    }
+    return currentPeak
+  }, null)
+
+  const option = useMemo(() => {
+    if (!items.length) {
+      return null
+    }
+    void themeMode
+
+    const primaryColor = resolveCssColor('var(--chart-1)')
+    const averageColor = resolveCssColor('var(--chart-4)')
+    const mutedFg = resolveCssColor('var(--muted-foreground)')
+    const fgColor = resolveCssColor('var(--foreground)')
+    const borderColor = resolveCssColor('var(--border)')
+    const popoverBg = resolveCssColor('var(--background)')
+
+    return {
+      animationDuration: 320,
+      grid: { left: 40, right: 16, top: 18, bottom: 28 },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'none' },
+        backgroundColor: popoverBg,
+        borderColor,
+        borderWidth: 1,
+        padding: [8, 10],
+        textStyle: { color: fgColor, fontSize: 12 },
+        formatter: (params) => {
+          const point = Array.isArray(params) ? params[0] : params
+          if (!point) return ''
+          const rawItem = items[point.dataIndex]
+          const dateLabel = escapeChartHtml(formatShortDateLabel(rawItem?.date))
+          const value = escapeChartHtml(`${rawItem?.count ?? 0} 次`)
+          return (
+            `<div style="min-width:112px;display:grid;gap:4px;">` +
+            `<div style="font-weight:500;">${dateLabel}</div>` +
+            `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">` +
+            `<span style="display:inline-flex;align-items:center;gap:6px;color:${mutedFg};">` +
+            `<span style="width:4px;height:10px;border-radius:2px;background:${primaryColor};display:inline-block;"></span>操作量` +
+            `</span>` +
+            `<span style="font-weight:600;font-variant-numeric:tabular-nums;">${value}</span>` +
+            `</div></div>`
+          )
+        },
+      },
+      xAxis: {
+        type: 'category',
+        boundaryGap: false,
+        data: items.map((item) => formatShortDateLabel(item.date)),
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: mutedFg, fontSize: 12, margin: 10 },
+      },
+      yAxis: {
+        type: 'value',
+        minInterval: 1,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: mutedFg, fontSize: 12 },
+        splitLine: { lineStyle: { color: borderColor, opacity: 0.55 } },
+      },
+      series: [
+        {
+          name: '操作量',
+          type: 'line',
+          smooth: 0.35,
+          symbol: 'circle',
+          symbolSize: 6,
+          data: items.map((item) => item.count),
+          lineStyle: { width: 2.5, color: primaryColor },
+          itemStyle: { color: primaryColor, borderWidth: 0 },
+          emphasis: { scale: 1.5 },
+          areaStyle: {
+            color: createLinearGradient(
+              resolveCssColor('var(--chart-1)', 0.28),
+              resolveCssColor('var(--chart-1)', 0.04),
+            ),
+          },
+          markLine:
+            averageCount > 0
+              ? {
+                  silent: true,
+                  symbol: 'none',
+                  label: { show: false },
+                  lineStyle: { color: averageColor, type: [4, 4], width: 1.25 },
+                  data: [{ yAxis: averageCount }],
+                }
+              : undefined,
+        },
+      ],
+    }
+  }, [averageCount, items, themeMode])
+
   if (!items.length) {
     return (
       <Empty className="border bg-muted/20 py-10">
@@ -235,19 +312,6 @@ const TrendLineChart = ({ items }) => {
       </Empty>
     )
   }
-
-  const totalCount = items.reduce((sum, item) => sum + item.count, 0)
-  const averageCount = items.length ? Math.round(totalCount / items.length) : 0
-  const peakItem = items.reduce((currentPeak, item) => {
-    if (!currentPeak || item.count > currentPeak.count) {
-      return item
-      }
-      return currentPeak
-  }, null)
-  const chartData = items.map((item) => ({
-    ...item,
-    average: averageCount,
-  }))
 
   return (
     <div className="flex h-full w-full flex-col gap-4">
@@ -269,52 +333,10 @@ const TrendLineChart = ({ items }) => {
         </div>
       </div>
 
-      <ChartContainer config={trendChartConfig} className="h-72 w-full flex-1 rounded-xl border bg-muted/10 p-4 xl:min-h-80">
-        <AreaChart data={chartData} margin={{ left: 8, right: 8, top: 12, bottom: 8 }}>
-          <defs>
-            <linearGradient id="dashboard-audit-trend-fill" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="var(--color-count)" stopOpacity="0.28" />
-              <stop offset="100%" stopColor="var(--color-count)" stopOpacity="0.04" />
-            </linearGradient>
-          </defs>
-          <CartesianGrid vertical={false} />
-          <XAxis
-            dataKey="date"
-            tickLine={false}
-            axisLine={false}
-            minTickGap={18}
-            tickFormatter={formatShortDateLabel}
-          />
-          <YAxis tickLine={false} axisLine={false} width={36} allowDecimals={false} />
-          <ChartTooltip
-            cursor={false}
-            content={
-              <ChartTooltipContent
-                indicator="line"
-                labelFormatter={(_, payload) => formatShortDateLabel(payload?.[0]?.payload?.date)}
-                valueFormatter={(value) => `${value} 次`}
-              />
-            }
-          />
-          {averageCount > 0 ? (
-            <ReferenceLine
-              y={averageCount}
-              stroke="var(--color-average)"
-              strokeDasharray="4 4"
-              ifOverflow="extendDomain"
-            />
-          ) : null}
-          <Area
-            type="monotone"
-            dataKey="count"
-            stroke="var(--color-count)"
-            fill="url(#dashboard-audit-trend-fill)"
-            strokeWidth={2.5}
-            dot={{ r: 3, fill: 'var(--color-count)' }}
-            activeDot={{ r: 5 }}
-          />
-        </AreaChart>
-      </ChartContainer>
+      <EChart
+        option={option}
+        className="h-72 w-full flex-1 rounded-xl border bg-muted/10 p-4 xl:min-h-80"
+      />
     </div>
   )
 }
@@ -327,6 +349,89 @@ const DistributionChart = ({
   colorResolver,
   countSuffix = '次',
 }) => {
+  const themeMode = useChartThemeMode()
+
+  const option = useMemo(() => {
+    if (!items.length) {
+      return null
+    }
+    void themeMode
+
+    const mutedFg = resolveCssColor('var(--muted-foreground)')
+    const fgColor = resolveCssColor('var(--foreground)')
+    const borderColor = resolveCssColor('var(--border)')
+    const popoverBg = resolveCssColor('var(--background)')
+
+    const resolvedItems = items.map((item, index) => ({
+      ...item,
+      resolvedColor: resolveCssColor(
+        colorResolver?.(item, index) || moduleActivityPalette[index % moduleActivityPalette.length],
+      ),
+      shortLabel: truncateAxisLabel(item.label),
+    }))
+
+    return {
+      animationDuration: 320,
+      grid: { left: 102, right: 42, top: 8, bottom: 8 },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'none' },
+        backgroundColor: popoverBg,
+        borderColor,
+        borderWidth: 1,
+        padding: [8, 10],
+        textStyle: { color: fgColor, fontSize: 12 },
+        formatter: (params) => {
+          const point = Array.isArray(params) ? params[0] : params
+          if (!point) return ''
+          const rawItem = resolvedItems[point.dataIndex]
+          const fullLabel = escapeChartHtml(rawItem?.label || '--')
+          const detail = escapeChartHtml(`${rawItem?.count ?? 0} ${countSuffix} · 占比 ${rawItem?.share ?? 0}%`)
+          return (
+            `<div style="min-width:128px;display:grid;gap:4px;">` +
+            `<div style="font-weight:500;">${fullLabel}</div>` +
+            `<div style="color:${mutedFg};font-variant-numeric:tabular-nums;">${detail}</div>` +
+            `</div>`
+          )
+        },
+      },
+      xAxis: {
+        type: 'value',
+        show: false,
+      },
+      yAxis: {
+        type: 'category',
+        inverse: true,
+        data: resolvedItems.map((item) => item.shortLabel),
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: mutedFg, fontSize: 12, width: 92, overflow: 'truncate' },
+      },
+      series: [
+        {
+          name: '记录数',
+          type: 'bar',
+          barWidth: 22,
+          data: resolvedItems.map((item) => ({
+            value: item.count,
+            itemStyle: {
+              color: item.resolvedColor,
+              borderRadius: 8,
+            },
+          })),
+          label: {
+            show: true,
+            position: 'right',
+            distance: 10,
+            color: fgColor,
+            fontSize: 12,
+            fontWeight: 500,
+          },
+        },
+      ],
+    }
+  }, [colorResolver, countSuffix, items, themeMode])
+
   if (!items.length) {
     return (
       <Empty className="border bg-muted/20 py-10">
@@ -341,49 +446,7 @@ const DistributionChart = ({
     )
   }
 
-  const chartData = items.map((item, index) => ({
-    ...item,
-    fill: colorResolver?.(item, index) || moduleActivityPalette[index % moduleActivityPalette.length],
-    shortLabel: truncateAxisLabel(item.label),
-  }))
-
-  return (
-    <ChartContainer config={distributionChartConfig} className="h-80 w-full">
-        <BarChart data={chartData} layout="vertical" margin={{ left: 8, right: 32, top: 4, bottom: 4 }} barCategoryGap={14}>
-        <CartesianGrid horizontal={false} />
-        <XAxis type="number" hide />
-        <YAxis
-          type="category"
-          dataKey="shortLabel"
-          tickLine={false}
-          axisLine={false}
-          width={94}
-        />
-        <ChartTooltip
-          cursor={false}
-          content={
-            <ChartTooltipContent
-              hideIndicator
-              labelFormatter={(_, payload) => payload?.[0]?.payload?.label || '--'}
-              valueFormatter={(value, _, item) => `${value} ${countSuffix} · 占比 ${item.payload.share}%`}
-            />
-          }
-        />
-        <Bar dataKey="count" radius={8} barSize={22}>
-          {chartData.map((item) => (
-            <Cell key={item.key || item.label} fill={item.fill} />
-          ))}
-          <LabelList
-            dataKey="count"
-            position="right"
-            offset={10}
-            className="fill-foreground text-xs font-medium"
-            formatter={(value) => `${value}`}
-          />
-        </Bar>
-      </BarChart>
-    </ChartContainer>
-  )
+  return <EChart option={option} className="h-80 w-full" />
 }
 
 const Dashboard = () => {

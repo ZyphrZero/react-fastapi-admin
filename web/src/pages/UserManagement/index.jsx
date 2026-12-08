@@ -183,8 +183,15 @@ const UserManagement = () => {
   }, [handleError])
 
   useEffect(() => {
-    void fetchUsers(1, 10, {})
-    void fetchRoles()
+    let active = true
+    void Promise.resolve().then(() => {
+      if (!active) return
+      void fetchUsers(1, 10, {})
+      void fetchRoles()
+    })
+    return () => {
+      active = false
+    }
   }, [fetchRoles, fetchUsers])
 
   const openModal = (user = null) => {

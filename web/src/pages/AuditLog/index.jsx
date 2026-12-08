@@ -381,7 +381,14 @@ const AuditLog = () => {
   )
 
   useEffect(() => {
-    void fetchAuditLogs(null, DEFAULT_PAGE_SIZE, {}, 1)
+    let active = true
+    void Promise.resolve().then(() => {
+      if (!active) return
+      void fetchAuditLogs(null, DEFAULT_PAGE_SIZE, {}, 1)
+    })
+    return () => {
+      active = false
+    }
   }, [fetchAuditLogs])
 
   const refreshCurrentPage = useCallback(async () => {

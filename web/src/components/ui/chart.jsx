@@ -1,337 +1,161 @@
-import * as React from "react"
-import * as RechartsPrimitive from "recharts"
+import * as React from 'react'
+import * as echarts from 'echarts/core'
+import { BarChart, LineChart } from 'echarts/charts'
+import { GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 
-import { cn } from "@/lib/utils"
+import { cn } from '@/lib/utils'
 
-// Format: { THEME_NAME: CSS_SELECTOR }
-const THEMES = {
-  light: "",
-  dark: ".dark"
-}
+echarts.use([
+  LineChart,
+  BarChart,
+  GridComponent,
+  TooltipComponent,
+  MarkLineComponent,
+  CanvasRenderer,
+])
 
-const ChartContext = React.createContext(null)
+let colorProbeContext = null
 
-function useChart() {
-  const context = React.useContext(ChartContext)
-
-  if (!context) {
-    throw new Error("useChart must be used within a <ChartContainer />")
-  }
-
-  return context
-}
-
-function ChartContainer({
-  id,
-  className,
-  children,
-  config = {},
-  ...props
-}) {
-  const uniqueId = React.useId()
-  const chartId = `chart-${id || uniqueId.replace(/:/g, "")}`
-  const contextValue = React.useMemo(() => ({ config }), [config])
-  const chartContent =
-    React.Children.count(children) === 1 && React.isValidElement(children) && children.props.accessibilityLayer === undefined
-      ? React.cloneElement(children, { accessibilityLayer: false })
-      : children
-
-  return (
-    <ChartContext.Provider value={contextValue}>
-      <div
-        data-slot="chart"
-        data-chart={chartId}
-        className={cn(
-          "relative min-h-48 min-w-0 text-xs [&_.recharts-cartesian-axis-tick_text]:fill-muted-foreground [&_.recharts-cartesian-grid_line[stroke='#ccc']]:stroke-border/50 [&_.recharts-curve.recharts-tooltip-cursor]:stroke-border [&_.recharts-dot[stroke='#fff']]:stroke-transparent [&_.recharts-layer]:outline-hidden [&_.recharts-polar-grid_[stroke='#ccc']]:stroke-border [&_.recharts-radial-bar-background-sector]:fill-muted [&_.recharts-rectangle.recharts-tooltip-cursor]:fill-muted [&_.recharts-reference-line_[stroke='#ccc']]:stroke-border [&_.recharts-sector]:outline-hidden [&_.recharts-sector[stroke='#fff']]:stroke-transparent [&_.recharts-surface]:outline-hidden",
-          className
-        )}
-        {...props}>
-        <ChartStyle id={chartId} config={config} />
-        <RechartsPrimitive.ResponsiveContainer
-          width="100%"
-          height="100%"
-          minWidth={0}
-          initialDimension={{ width: 320, height: 192 }}
-        >
-          {chartContent}
-        </RechartsPrimitive.ResponsiveContainer>
-      </div>
-    </ChartContext.Provider>
-  );
-}
-
-const ChartStyle = ({
-  id,
-  config = {}
-}) => {
-  const colorConfig = Object.entries(config).filter(([, config]) => config.theme || config.color)
-
-  if (!colorConfig.length) {
+function getColorProbeContext() {
+  if (typeof document === 'undefined') {
     return null
   }
-
-  return (
-    <style
-      dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(([theme, prefix]) => `
-${prefix} [data-chart="${id}"] {
-${colorConfig
-.map(([key, itemConfig]) => {
-const color =
-  itemConfig.theme?.[theme] ||
-  itemConfig.color
-return color ? `  --color-${key}: ${color};` : null
-})
-.join("\n")}
-}
-`)
-          .join("\n"),
-      }} />
-  );
+  if (!colorProbeContext) {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1
+    canvas.height = 1
+    colorProbeContext = canvas.getContext('2d', { willReadFrequently: true })
+  }
+  return colorProbeContext
 }
 
-function ChartTooltip({
-  isAnimationActive = false,
-  ...props
-}) {
+function resolveCssVarExpression(value) {
+  if (typeof value !== 'string' || typeof window === 'undefined') {
+    return value
+  }
+  const trimmed = value.trim()
+  const match = trimmed.match(/^var\((--[^,\s)]+)(?:,\s*([^)]+))?\)$/)
+  if (!match) {
+    return trimmed
+  }
+  const [, varName, fallback] = match
+  const computed = window
+    .getComputedStyle(document.documentElement)
+    .getPropertyValue(varName)
+    .trim()
+  if (computed) {
+    return computed.startsWith('var(') ? resolveCssVarExpression(computed) : computed
+  }
+  return fallback ? resolveCssVarExpression(fallback) : trimmed
+}
+
+export function resolveCssColor(colorValue, alphaOverride) {
+  const resolved = resolveCssVarExpression(colorValue)
+  if (!resolved) {
+    return 'rgba(100, 116, 139, 1)'
+  }
+
+  const ctx = getColorProbeContext()
+  if (!ctx) {
+    return resolved
+  }
+
+  try {
+    ctx.clearRect(0, 0, 1, 1)
+    ctx.fillStyle = '#000000'
+    ctx.fillStyle = resolved
+    ctx.fillRect(0, 0, 1, 1)
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+    const alpha =
+      typeof alphaOverride === 'number'
+        ? Math.max(0, Math.min(1, alphaOverride))
+        : Number((a / 255).toFixed(3))
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`
+  } catch {
+    return resolved
+  }
+}
+
+export function createLinearGradient(colorTop, colorBottom) {
+  return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+    { offset: 0, color: colorTop },
+    { offset: 1, color: colorBottom },
+  ])
+}
+
+export function escapeChartHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function subscribeThemeClass(onStoreChange) {
+  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
+    return () => {}
+  }
+  const observer = new MutationObserver(onStoreChange)
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class'],
+  })
+  return () => observer.disconnect()
+}
+
+function getThemeSnapshot() {
+  if (typeof document === 'undefined') {
+    return 'light'
+  }
+  return document.documentElement.classList.contains('dark') ? 'dark' : 'light'
+}
+
+export function useChartThemeMode() {
+  return React.useSyncExternalStore(subscribeThemeClass, getThemeSnapshot, () => 'light')
+}
+
+export function EChart({ option, className, ...props }) {
+  const containerRef = React.useRef(null)
+  const instanceRef = React.useRef(null)
+
+  React.useEffect(() => {
+    const element = containerRef.current
+    if (!element) {
+      return undefined
+    }
+
+    const chart = echarts.init(element, undefined, { renderer: 'canvas' })
+    instanceRef.current = chart
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            chart.resize()
+          })
+        : null
+    resizeObserver?.observe(element)
+
+    return () => {
+      resizeObserver?.disconnect()
+      chart.dispose()
+      instanceRef.current = null
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (instanceRef.current && option) {
+      instanceRef.current.setOption(option, { notMerge: true, lazyUpdate: true })
+    }
+  }, [option])
+
   return (
-    <RechartsPrimitive.Tooltip
-      isAnimationActive={isAnimationActive}
+    <div
+      ref={containerRef}
+      data-slot="chart"
+      className={cn('relative min-h-48 min-w-0', className)}
       {...props}
     />
   )
-}
-
-function ChartTooltipContent({
-  active,
-  payload,
-  className,
-  indicator = "dot",
-  hideLabel = false,
-  hideIndicator = false,
-  label,
-  labelFormatter,
-  labelClassName,
-  formatter,
-  valueFormatter,
-  color,
-  nameKey,
-  labelKey
-}) {
-  const { config } = useChart()
-
-  const tooltipLabel = React.useMemo(() => {
-    if (hideLabel || !payload?.length) {
-      return null
-    }
-
-    const [item] = payload
-    const key = `${labelKey || item?.dataKey || item?.name || "value"}`
-    const itemConfig = getPayloadConfigFromPayload(config, item, key)
-    const value =
-      !labelKey && typeof label === "string"
-        ? config[label]?.label || label
-        : itemConfig?.label
-
-    if (labelFormatter) {
-      return (
-        <div className={cn("font-medium", labelClassName)}>
-          {labelFormatter(value, payload)}
-        </div>
-      );
-    }
-
-    if (!value) {
-      return null
-    }
-
-    return <div className={cn("font-medium", labelClassName)}>{value}</div>;
-  }, [
-    label,
-    labelFormatter,
-    payload,
-    hideLabel,
-    labelClassName,
-    config,
-    labelKey,
-  ])
-
-  if (!active || !payload?.length) {
-    return null
-  }
-
-  const nestLabel = payload.length === 1 && indicator !== "dot"
-
-  return (
-    <div
-      className={cn(
-        "grid min-w-32 items-start gap-1.5 rounded-lg border border-border/50 bg-background px-2.5 py-1.5 text-xs shadow-xl",
-        className
-      )}>
-      {!nestLabel ? tooltipLabel : null}
-      <div className="grid gap-1.5">
-        {payload
-          .filter((item) => item.type !== "none")
-          .map((item, index) => {
-            const key = `${nameKey || item.name || item.dataKey || "value"}`
-            const itemConfig = getPayloadConfigFromPayload(config, item, key)
-            const indicatorColor = color || item.payload.fill || item.color
-            const formattedValue =
-              item.value === undefined || item.value === null
-                ? null
-                : valueFormatter?.(item.value, item.name, item, index, item.payload) ?? item.value.toLocaleString()
-
-            return (
-              <div
-                key={item.dataKey}
-                className={cn(
-                  "flex w-full flex-wrap items-stretch gap-2 [&>svg]:h-2.5 [&>svg]:w-2.5 [&>svg]:text-muted-foreground",
-                  indicator === "dot" && "items-center"
-                )}>
-                {formatter && item?.value !== undefined && item.name ? (
-                  formatter(item.value, item.name, item, index, item.payload)
-                ) : (
-                  <>
-                    {itemConfig?.icon ? (
-                      <itemConfig.icon />
-                    ) : (
-                      !hideIndicator && (
-                        <div
-                          className={cn("shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)", {
-                            "h-2.5 w-2.5": indicator === "dot",
-                            "w-1": indicator === "line",
-                            "w-0 border-[1.5px] border-dashed bg-transparent":
-                              indicator === "dashed",
-                            "my-0.5": nestLabel && indicator === "dashed",
-                          })}
-                          style={
-                            {
-                              "--color-bg": indicatorColor,
-                              "--color-border": indicatorColor
-                            }
-                          } />
-                      )
-                    )}
-                    <div
-                      className={cn(
-                        "flex flex-1 justify-between leading-none",
-                        nestLabel ? "items-end" : "items-center"
-                      )}>
-                      <div className="grid gap-1.5">
-                        {nestLabel ? tooltipLabel : null}
-                        <span className="text-muted-foreground">
-                          {itemConfig?.label || item.name}
-                        </span>
-                      </div>
-                      {formattedValue !== null && (
-                        <span className="font-mono font-medium text-foreground tabular-nums">
-                          {formattedValue}
-                        </span>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })}
-      </div>
-    </div>
-  );
-}
-
-const ChartLegend = RechartsPrimitive.Legend
-
-function ChartLegendContent({
-  className,
-  hideIcon = false,
-  payload,
-  verticalAlign = "bottom",
-  nameKey
-}) {
-  const { config } = useChart()
-
-  if (!payload?.length) {
-    return null
-  }
-
-  return (
-    <div
-      className={cn(
-        "flex items-center justify-center gap-4",
-        verticalAlign === "top" ? "pb-3" : "pt-3",
-        className
-      )}>
-      {payload
-        .filter((item) => item.type !== "none")
-        .map((item) => {
-          const key = `${nameKey || item.dataKey || "value"}`
-          const itemConfig = getPayloadConfigFromPayload(config, item, key)
-
-          return (
-            <div
-              key={item.value}
-              className={cn(
-                "flex items-center gap-1.5 [&>svg]:h-3 [&>svg]:w-3 [&>svg]:text-muted-foreground"
-              )}>
-              {itemConfig?.icon && !hideIcon ? (
-                <itemConfig.icon />
-              ) : (
-                <div
-                  className="h-2 w-2 shrink-0 rounded-[2px]"
-                  style={{
-                    backgroundColor: item.color,
-                  }} />
-              )}
-              {itemConfig?.label}
-            </div>
-          );
-        })}
-    </div>
-  );
-}
-
-function getPayloadConfigFromPayload(
-  config,
-  payload,
-  key
-) {
-  if (typeof payload !== "object" || payload === null) {
-    return undefined
-  }
-
-  const payloadPayload =
-    "payload" in payload &&
-    typeof payload.payload === "object" &&
-    payload.payload !== null
-      ? payload.payload
-      : undefined
-
-  let configLabelKey = key
-
-  if (
-    key in payload &&
-    typeof payload[key] === "string"
-  ) {
-    configLabelKey = payload[key]
-  } else if (
-    payloadPayload &&
-    key in payloadPayload &&
-    typeof payloadPayload[key] === "string"
-  ) {
-    configLabelKey = payloadPayload[key]
-  }
-
-  return configLabelKey in config
-    ? config[configLabelKey]
-    : config[key];
-}
-
-export {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-  ChartLegend,
-  ChartLegendContent,
-  ChartStyle,
 }

@@ -1,13 +1,18 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { Icon } from '@iconify/react'
 import {
   ChevronRightIcon,
   ChevronsUpDownIcon,
+  ClipboardListIcon,
   FolderTreeIcon,
+  LayoutDashboardIcon,
   LogOutIcon,
   RefreshCcwIcon,
   Settings2Icon,
+  ShieldCheckIcon,
+  SlidersHorizontalIcon,
   UserCircle2Icon,
+  UsersIcon,
+  WebhookIcon,
   XIcon,
 } from 'lucide-react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -211,12 +216,28 @@ const getUserInitials = (userInfo) => {
   return source.replace(/\s+/g, '').slice(0, 2).toUpperCase()
 }
 
+const MENU_ICON_MAP = {
+  'material-symbols:dashboard-outline': LayoutDashboardIcon,
+  dashboard: LayoutDashboardIcon,
+  'carbon:gui-management': SlidersHorizontalIcon,
+  system: SlidersHorizontalIcon,
+  'ph:user-list-bold': UsersIcon,
+  users: UsersIcon,
+  'carbon:user-role': ShieldCheckIcon,
+  roles: ShieldCheckIcon,
+  'ant-design:api-outlined': WebhookIcon,
+  apis: WebhookIcon,
+  'ph:clipboard-text-bold': ClipboardListIcon,
+  audit: ClipboardListIcon,
+}
+
 const renderMenuIcon = (iconName) => {
   if (!iconName) {
     return <span className="size-1.5 rounded-full bg-sidebar-foreground/50" />
   }
 
-  return <Icon icon={iconName} />
+  const IconComponent = MENU_ICON_MAP[iconName] || FolderTreeIcon
+  return <IconComponent />
 }
 
 const UserMenu = ({ userInfo, onNavigate, onLogout }) => {
@@ -293,12 +314,10 @@ const AppLayout = () => {
   const [userInfo, setUserInfo] = useState(() => getStoredUserInfo())
   const [menuItems, setMenuItems] = useState(() => mapMenuTreeToItems(getStoredMenus()))
   const [menuLoading, setMenuLoading] = useState(false)
-  const [openKeys, setOpenKeys] = useState([])
-  const [tabs, setTabs] = useState([DEFAULT_TAB])
-  const [activeTab, setActiveTab] = useState('/dashboard')
   const appMeta = useAppMeta()
   const navigate = useNavigate()
   const location = useLocation()
+  const activeTab = location.pathname
 
   const breadcrumbNameMap = useMemo(
     () => ({
@@ -313,6 +332,40 @@ const AppLayout = () => {
     [location.pathname, menuItems],
   )
 
+  const currentTabLabel = breadcrumbNameMap[activeTab] || activeTab
+  const tabSyncKey = `${activeTab}::${currentTabLabel}`
+  const [tabs, setTabs] = useState(() =>
+    activeTab === DEFAULT_TAB.key
+      ? [DEFAULT_TAB]
+      : [DEFAULT_TAB, { key: activeTab, label: currentTabLabel, closable: true }],
+  )
+  const [syncedTabKey, setSyncedTabKey] = useState(tabSyncKey)
+  if (syncedTabKey !== tabSyncKey) {
+    setSyncedTabKey(tabSyncKey)
+    setTabs((previousTabs) => {
+      const currentTab = previousTabs.find((tab) => tab.key === activeTab)
+
+      if (!currentTab) {
+        return [...previousTabs, { key: activeTab, label: currentTabLabel, closable: activeTab !== '/dashboard' }]
+      }
+
+      if (currentTab.label === currentTabLabel) {
+        return previousTabs
+      }
+
+      return previousTabs.map((tab) => (tab.key === activeTab ? { ...tab, label: currentTabLabel } : tab))
+    })
+  }
+
+  const routeOpenKeys = useMemo(() => findOpenKeys(menuItems, location.pathname), [location.pathname, menuItems])
+  const routeOpenKeysKey = routeOpenKeys.join('|')
+  const [openKeys, setOpenKeys] = useState(routeOpenKeys)
+  const [syncedOpenKeysKey, setSyncedOpenKeysKey] = useState(routeOpenKeysKey)
+  if (syncedOpenKeysKey !== routeOpenKeysKey) {
+    setSyncedOpenKeysKey(routeOpenKeysKey)
+    setOpenKeys(routeOpenKeys)
+  }
+
   const resolveTabLabel = (path) => breadcrumbNameMap[path] || path
 
   const addTab = (path, label = resolveTabLabel(path)) => {
@@ -324,7 +377,6 @@ const AppLayout = () => {
       return [...previousTabs, { key: path, label, closable: path !== '/dashboard' }]
     })
 
-    setActiveTab(path)
     navigate(path)
   }
 
@@ -338,13 +390,11 @@ const AppLayout = () => {
 
     if (activeTab === targetKey && nextTabs.length > 0) {
       const fallbackTab = nextTabs[nextTabs.length - 1]
-      setActiveTab(fallbackTab.key)
       navigate(fallbackTab.key)
     }
   }
 
   const handleTabChange = (key) => {
-    setActiveTab(key)
     navigate(key)
   }
 
@@ -361,7 +411,6 @@ const AppLayout = () => {
       clearSession()
       setUserInfo(null)
       setTabs([DEFAULT_TAB])
-      setActiveTab('/dashboard')
       navigate('/login')
     }
   }
@@ -411,33 +460,8 @@ const AppLayout = () => {
       setUserInfo(getStoredUserInfo())
     }
 
-    handleSessionChange()
     return subscribeSessionChange(handleSessionChange)
   }, [])
-
-  useEffect(() => {
-    const currentPath = location.pathname
-    const label = breadcrumbNameMap[currentPath] || currentPath
-
-    setActiveTab(currentPath)
-    setTabs((previousTabs) => {
-      const currentTab = previousTabs.find((tab) => tab.key === currentPath)
-
-      if (!currentTab) {
-        return [...previousTabs, { key: currentPath, label, closable: currentPath !== '/dashboard' }]
-      }
-
-      if (currentTab.label === label) {
-        return previousTabs
-      }
-
-      return previousTabs.map((tab) => (tab.key === currentPath ? { ...tab, label } : tab))
-    })
-  }, [breadcrumbNameMap, location.pathname])
-
-  useEffect(() => {
-    setOpenKeys(findOpenKeys(menuItems, location.pathname))
-  }, [location.pathname, menuItems])
 
   useEffect(() => {
     const currentPageLabel = breadcrumbItems[breadcrumbItems.length - 1]?.label

@@ -12,21 +12,11 @@ export default {
         getUserApi: () => request.get('/base/userapi'),
         getPasswordPolicy: () => request.get('/base/password_policy'),
         updatePassword: (data = {}) => request.post('/base/update_password', data),
-        updateProfile: (data = {}) => request.post('/base/update_profile', data, data instanceof FormData
-            ? {
-                headers: {
-                    'Content-Type': 'multipart/form-data'
-                }
-            }
-            : undefined),
+        updateProfile: (data = {}) => request.post('/base/update_profile', data),
         uploadAvatar: (file) => {
             const formData = new FormData()
             formData.append('file', file)
-            return request.post('/base/upload_avatar', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data'
-                }
-            })
+            return request.post('/base/upload_avatar', formData)
         },
         logout: () => request.post('/base/logout'),
     },
@@ -34,13 +24,7 @@ export default {
     // System settings APIs.
     systemSettings: {
         getApplicationSettings: () => request.get('/system_settings/application'),
-        updateApplicationSettings: (data = {}) => request.post('/system_settings/application', data, data instanceof FormData
-            ? {
-                headers: {
-                    'Content-Type': 'multipart/form-data'
-                }
-            }
-            : undefined),
+        updateApplicationSettings: (data = {}) => request.post('/system_settings/application', data),
         getLoggingSettings: () => request.get('/system_settings/logging'),
         updateLoggingSettings: (data = {}) => request.post('/system_settings/logging', data),
         getSecuritySettings: () => request.get('/system_settings/security'),
@@ -96,11 +80,7 @@ export default {
         uploadImage: (file) => {
             const formData = new FormData()
             formData.append('file', file)
-            return request.post('/upload/image', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data'
-                }
-            })
+            return request.post('/upload/image', formData)
         },
         // Upload multiple files.
         uploadFiles: (files) => {
@@ -108,11 +88,7 @@ export default {
             files.forEach(file => {
                 formData.append('files', file)
             })
-            return request.post('/upload/files', formData, {
-                headers: {
-                    'Content-Type': 'multipart/form-data'
-                }
-            })
+            return request.post('/upload/files', formData)
         },
         // Get the file list.
         getFiles: (params = {}) => request.get('/upload/list', { params }),
