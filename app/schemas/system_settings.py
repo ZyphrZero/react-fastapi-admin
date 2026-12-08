@@ -132,6 +132,7 @@ class ApplicationSettingsDetail(ApplicationSettingsUpdate):
 
 
 class SecuritySettingsUpdate(BaseModel):
+    registration_enabled: bool = Field(default=False, description="是否开放用户自主注册")
     password_min_length: int = Field(default=8, ge=6, le=72, description="密码最小长度")
     password_require_uppercase: bool = Field(default=True, description="是否要求大写字母")
     password_require_lowercase: bool = Field(default=True, description="是否要求小写字母")

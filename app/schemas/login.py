@@ -1,9 +1,30 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class CredentialsSchema(BaseModel):
     username: str = Field(..., description="用户名称", json_schema_extra={"example": "admin"})
     password: str = Field(..., description="密码", json_schema_extra={"example": "123456"})
+
+
+class RegisterSchema(BaseModel):
+    username: str = Field(..., description="用户名称", json_schema_extra={"example": "alice"})
+    password: str = Field(..., description="密码", json_schema_extra={"example": "Demo@123"})
+    nickname: str | None = Field(default=None, description="昵称", json_schema_extra={"example": "Alice"})
+
+    @field_validator("username", mode="before")
+    @classmethod
+    def normalize_username(cls, value: object) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()
+
+    @field_validator("nickname", mode="before")
+    @classmethod
+    def normalize_nickname(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        normalized = str(value).strip()
+        return normalized or None
 
 
 class JWTOut(BaseModel):

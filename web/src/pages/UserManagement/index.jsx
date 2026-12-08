@@ -67,17 +67,17 @@ const validateUserForm = (values, editingUser, passwordPolicy) => {
     errors.username = '请输入用户名'
   } else if (values.username.trim().length < 3 || values.username.trim().length > 20) {
     errors.username = '用户名长度为 3-20 个字符'
-  } else if (!/^[a-zA-Z0-9_]+$/.test(values.username.trim())) {
-    errors.username = '用户名只能包含字母、数字和下划线'
+  } else if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,19}$/.test(values.username.trim())) {
+    errors.username = '用户名需以字母或数字开头，仅支持字母、数字、点、下划线和短横线'
   }
 
   if (values.nickname && values.nickname.trim().length > 30) {
     errors.nickname = '昵称不能超过 30 个字符'
   }
 
-  if (!values.email.trim()) {
+  if (!editingUser && !values.email.trim()) {
     errors.email = '请输入邮箱地址'
-  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) {
+  } else if (values.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) {
     errors.email = '请输入正确的邮箱格式'
   }
 
@@ -293,7 +293,7 @@ const UserManagement = () => {
       const payload = {
         ...modalValues,
         username: modalValues.username.trim(),
-        email: modalValues.email.trim(),
+        email: modalValues.email.trim() || undefined,
         nickname: modalValues.nickname.trim() || undefined,
         phone: modalValues.phone.trim() || undefined,
       }
@@ -540,13 +540,13 @@ const UserManagement = () => {
 
             <FieldGroup className="grid gap-4 md:grid-cols-2">
               <Field data-invalid={Boolean(modalErrors.email)}>
-                <FieldLabel htmlFor="modal-email" required>邮箱</FieldLabel>
+                <FieldLabel htmlFor="modal-email" required={!editingUser}>邮箱</FieldLabel>
                 <Input
                   id="modal-email"
                   name="email"
                   type="email"
                   autoComplete="email"
-                  required
+                  required={!editingUser}
                   value={modalValues.email}
                   onChange={(event) => updateModalField('email', event.target.value)}
                   aria-invalid={Boolean(modalErrors.email)}

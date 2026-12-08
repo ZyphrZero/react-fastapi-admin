@@ -1,21 +1,28 @@
 from __future__ import annotations
 
+from datetime import datetime
+import re
 import secrets
 
 import jwt
+from tortoise.exceptions import IntegrityError
 
-from app.core.exceptions import AuthenticationError, ValidationError
+from app.core.exceptions import AuthenticationError, AuthorizationError, ValidationError
 from app.core.navigation import get_system_menu_tree
 from app.core.overview import get_platform_overview
+from app.core.transactions import managed_transaction
 from app.core.user_cache import invalidate_user_cache
 from app.models.admin import User
 from app.repositories import api_repository, role_repository, user_repository
-from app.schemas.login import CredentialsSchema, JWTOut
+from app.schemas.login import CredentialsSchema, JWTOut, RegisterSchema
 from app.schemas.users import ProfileUpdate, UpdatePassword
+from app.settings import settings
 from app.utils.jwt_utils import create_access_token, create_refresh_token, decode_token
 from app.utils.password import get_password_hash, validate_password_strength, verify_password
 
 USER_RESPONSE_EXCLUDED_FIELDS = ["password", "session_version", "refresh_token_jti"]
+REGISTER_USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,19}$")
+DEFAULT_REGISTERED_ROLE_NAME = "普通用户"
 
 
 class AuthService:
@@ -50,6 +57,49 @@ class AuthService:
 
         await user_repository.update_last_login(user.id)
         return await self.build_token_pair(user)
+
+    async def register(self, payload: RegisterSchema) -> dict:
+        if not settings.REGISTRATION_ENABLED:
+            raise AuthorizationError("已关闭注册通道")
+
+        username = payload.username.strip()
+        if not REGISTER_USERNAME_PATTERN.match(username):
+            raise ValidationError("用户名需为 3-20 位字母、数字、点、下划线或短横线，并以字母或数字开头")
+
+        nickname = (payload.nickname or "").strip() or username
+        if len(nickname) > 30:
+            raise ValidationError("昵称长度不能超过 30 个字符")
+
+        is_valid, message = validate_password_strength(payload.password)
+        if not is_valid:
+            raise ValidationError(f"密码强度不足: {message}")
+
+        existing_user = await user_repository.get_by_username(username)
+        if existing_user:
+            raise ValidationError("该用户名已被使用")
+
+        default_role = await role_repository.get_by_name(DEFAULT_REGISTERED_ROLE_NAME)
+        if not default_role:
+            raise ValidationError("默认角色不存在，请联系管理员初始化基础角色")
+
+        try:
+            async with managed_transaction():
+                new_user = await user_repository.create(
+                    {
+                        "username": username,
+                        "nickname": nickname,
+                        "email": None,
+                        "phone": None,
+                        "password": get_password_hash(payload.password),
+                        "is_active": True,
+                        "is_superuser": False,
+                        "last_login": datetime.now(),
+                    }
+                )
+                await user_repository.assign_roles(new_user, [default_role.id])
+                return await self.build_token_pair(new_user)
+        except IntegrityError as exc:
+            raise ValidationError("该用户名已被使用") from exc
 
     async def refresh_access_token(self, refresh_token: str) -> dict:
         try:

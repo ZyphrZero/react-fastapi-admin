@@ -4,6 +4,7 @@ export default {
     // Authentication APIs.
     auth: {
         login: (data) => request.post('/base/access_token', data, { noNeedToken: true, noAuthRefresh: true }),
+        register: (data) => request.post('/base/register', data, { noNeedToken: true, noAuthRefresh: true }),
         refreshToken: () => request.post('/base/refresh_token', undefined, { noNeedToken: true, noAuthRefresh: true }),
         getAppMeta: () => request.get('/base/app_meta', { noNeedToken: true, noAuthRefresh: true }),
         getOverview: () => request.get('/base/overview'),

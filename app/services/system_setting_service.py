@@ -56,6 +56,7 @@ class SystemSettingService:
 
     def build_default_security_payload(self) -> dict:
         return {
+            "registration_enabled": settings.REGISTRATION_ENABLED,
             "password_min_length": settings.PASSWORD_MIN_LENGTH,
             "password_require_uppercase": settings.PASSWORD_REQUIRE_UPPERCASE,
             "password_require_lowercase": settings.PASSWORD_REQUIRE_LOWERCASE,
@@ -139,6 +140,7 @@ class SystemSettingService:
         settings.LOG_ENABLE_ACCESS_LOG = payload["log_enable_access_log"]
 
     def apply_security_settings(self, payload: dict) -> None:
+        settings.REGISTRATION_ENABLED = payload["registration_enabled"]
         settings.PASSWORD_MIN_LENGTH = payload["password_min_length"]
         settings.PASSWORD_REQUIRE_UPPERCASE = payload["password_require_uppercase"]
         settings.PASSWORD_REQUIRE_LOWERCASE = payload["password_require_lowercase"]

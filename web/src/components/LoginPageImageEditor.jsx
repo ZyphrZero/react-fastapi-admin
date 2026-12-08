@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { RotateCcwIcon } from 'lucide-react'
+import { MinusIcon, PlusIcon, RotateCcwIcon } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -36,7 +36,7 @@ const LoginPageImageEditor = ({
   const currentSrc = failedSrc === resolvedSrc ? defaultLoginPageImage : resolvedSrc
   const transform = useMemo(
     () => normalizeLoginPageImageTransform({ zoom, positionX, positionY }),
-    [positionX, positionY, zoom]
+    [positionX, positionY, zoom],
   )
   const imageLayout = useMemo(
     () =>
@@ -50,7 +50,16 @@ const LoginPageImageEditor = ({
         positionX: transform.positionX,
         positionY: transform.positionY,
       }),
-    [frameSize.height, frameSize.width, imageSize.height, imageSize.width, mode, transform.positionX, transform.positionY, transform.zoom]
+    [
+      frameSize.height,
+      frameSize.width,
+      imageSize.height,
+      imageSize.width,
+      mode,
+      transform.positionX,
+      transform.positionY,
+      transform.zoom,
+    ],
   )
 
   useEffect(() => {
@@ -65,7 +74,7 @@ const LoginPageImageEditor = ({
       setFrameSize((current) =>
         current.width === nextWidth && current.height === nextHeight
           ? current
-          : { width: nextWidth, height: nextHeight }
+          : { width: nextWidth, height: nextHeight },
       )
     }
 
@@ -76,9 +85,12 @@ const LoginPageImageEditor = ({
     return () => observer.disconnect()
   }, [])
 
-  const commitTransform = useCallback((patch = {}) => {
-    onChange?.(normalizeLoginPageImageTransform({ ...transform, ...patch }))
-  }, [onChange, transform])
+  const commitTransform = useCallback(
+    (patch = {}) => {
+      onChange?.(normalizeLoginPageImageTransform({ ...transform, ...patch }))
+    },
+    [onChange, transform],
+  )
 
   const handleImageLoad = (event) => {
     const target = event.currentTarget
@@ -88,7 +100,9 @@ const LoginPageImageEditor = ({
     }
 
     setImageSize((current) =>
-      current.width === nextImageSize.width && current.height === nextImageSize.height ? current : nextImageSize
+      current.width === nextImageSize.width && current.height === nextImageSize.height
+        ? current
+        : nextImageSize,
     )
   }
 
@@ -99,56 +113,61 @@ const LoginPageImageEditor = ({
     }
   }
 
-  const applyZoomAtPoint = useCallback((nextZoom, pointX, pointY) => {
-    const clampedZoom = clamp(nextZoom, LOGIN_PAGE_IMAGE_MIN_ZOOM, LOGIN_PAGE_IMAGE_MAX_ZOOM)
+  const applyZoomAtPoint = useCallback(
+    (nextZoom, pointX, pointY) => {
+      const clampedZoom = clamp(nextZoom, LOGIN_PAGE_IMAGE_MIN_ZOOM, LOGIN_PAGE_IMAGE_MAX_ZOOM)
 
-    if (mode === 'repeat' || !imageLayout) {
-      commitTransform({ zoom: clampedZoom })
-      return
-    }
+      if (mode === 'repeat' || !imageLayout) {
+        commitTransform({ zoom: clampedZoom })
+        return
+      }
 
-    const safeImagePointX = imageLayout.width ? (pointX - imageLayout.x) / imageLayout.width : 0.5
-    const safeImagePointY = imageLayout.height ? (pointY - imageLayout.y) / imageLayout.height : 0.5
-    const nextLayout = getLoginPageImageLayout({
-      frameWidth: frameSize.width,
-      frameHeight: frameSize.height,
-      imageWidth: imageSize.width,
-      imageHeight: imageSize.height,
+      const safeImagePointX = imageLayout.width ? (pointX - imageLayout.x) / imageLayout.width : 0.5
+      const safeImagePointY = imageLayout.height
+        ? (pointY - imageLayout.y) / imageLayout.height
+        : 0.5
+      const nextLayout = getLoginPageImageLayout({
+        frameWidth: frameSize.width,
+        frameHeight: frameSize.height,
+        imageWidth: imageSize.width,
+        imageHeight: imageSize.height,
+        mode,
+        zoom: clampedZoom,
+        positionX: transform.positionX,
+        positionY: transform.positionY,
+      })
+
+      if (!nextLayout) {
+        commitTransform({ zoom: clampedZoom })
+        return
+      }
+
+      commitTransform({
+        zoom: clampedZoom,
+        positionX: getLoginPageImagePositionPercentFromOffset(
+          pointX - safeImagePointX * nextLayout.width,
+          nextLayout.availableX,
+          transform.positionX,
+        ),
+        positionY: getLoginPageImagePositionPercentFromOffset(
+          pointY - safeImagePointY * nextLayout.height,
+          nextLayout.availableY,
+          transform.positionY,
+        ),
+      })
+    },
+    [
+      commitTransform,
+      frameSize.height,
+      frameSize.width,
+      imageLayout,
+      imageSize.height,
+      imageSize.width,
       mode,
-      zoom: clampedZoom,
-      positionX: transform.positionX,
-      positionY: transform.positionY,
-    })
-
-    if (!nextLayout) {
-      commitTransform({ zoom: clampedZoom })
-      return
-    }
-
-    commitTransform({
-      zoom: clampedZoom,
-      positionX: getLoginPageImagePositionPercentFromOffset(
-        pointX - safeImagePointX * nextLayout.width,
-        nextLayout.availableX,
-        transform.positionX
-      ),
-      positionY: getLoginPageImagePositionPercentFromOffset(
-        pointY - safeImagePointY * nextLayout.height,
-        nextLayout.availableY,
-        transform.positionY
-      ),
-    })
-  }, [
-    commitTransform,
-    frameSize.height,
-    frameSize.width,
-    imageLayout,
-    imageSize.height,
-    imageSize.width,
-    mode,
-    transform.positionX,
-    transform.positionY,
-  ])
+      transform.positionX,
+      transform.positionY,
+    ],
+  )
 
   const handleZoomChange = (event) => {
     applyZoomAtPoint(Number(event.target.value), frameSize.width / 2, frameSize.height / 2)
@@ -167,7 +186,7 @@ const LoginPageImageEditor = ({
       applyZoomAtPoint(
         transform.zoom + (event.deltaY < 0 ? zoomStep : -zoomStep),
         event.clientX - rect.left,
-        event.clientY - rect.top
+        event.clientY - rect.top,
       )
     }
 
@@ -200,8 +219,16 @@ const LoginPageImageEditor = ({
 
     if (mode === 'repeat') {
       commitTransform({
-        positionX: clamp(dragState.initialPositionX + (deltaX / Math.max(frameSize.width, 1)) * 100, 0, 100),
-        positionY: clamp(dragState.initialPositionY + (deltaY / Math.max(frameSize.height, 1)) * 100, 0, 100),
+        positionX: clamp(
+          dragState.initialPositionX + (deltaX / Math.max(frameSize.width, 1)) * 100,
+          0,
+          100,
+        ),
+        positionY: clamp(
+          dragState.initialPositionY + (deltaY / Math.max(frameSize.height, 1)) * 100,
+          0,
+          100,
+        ),
       })
       return
     }
@@ -214,12 +241,12 @@ const LoginPageImageEditor = ({
       positionX: getLoginPageImagePositionPercentFromOffset(
         dragState.initialOffsetX + deltaX,
         imageLayout.availableX,
-        dragState.initialPositionX
+        dragState.initialPositionX,
       ),
       positionY: getLoginPageImagePositionPercentFromOffset(
         dragState.initialOffsetY + deltaY,
         imageLayout.availableY,
-        dragState.initialPositionY
+        dragState.initialPositionY,
       ),
     })
   }
@@ -255,7 +282,7 @@ const LoginPageImageEditor = ({
     <div className="flex flex-col gap-3">
       <div
         ref={frameRef}
-        className="relative mx-auto flex aspect-[10/13] w-full max-w-[20rem] touch-none items-stretch justify-stretch overflow-hidden rounded-2xl border bg-stone-100/60 shadow-inner dark:bg-muted/10"
+        className="relative mx-auto flex aspect-[10/13] w-full max-w-[20rem] cursor-grab touch-none items-stretch justify-stretch overflow-hidden rounded-2xl border bg-stone-100/60 shadow-inner active:cursor-grabbing dark:bg-muted/10"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -263,7 +290,9 @@ const LoginPageImageEditor = ({
       >
         <div
           className="absolute inset-0"
-          style={mode === 'repeat' ? buildLoginPageImageRepeatStyle(currentSrc, transform) : undefined}
+          style={
+            mode === 'repeat' ? buildLoginPageImageRepeatStyle(currentSrc, transform) : undefined
+          }
         />
         {mode !== 'repeat' ? (
           <img
@@ -287,24 +316,57 @@ const LoginPageImageEditor = ({
         )}
         <div className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-linear-to-b from-white/40 to-transparent dark:from-white/5" />
         <div className="pointer-events-none absolute inset-x-4 bottom-4 rounded-full bg-background/80 px-3 py-1.5 text-center text-[11px] font-medium tracking-[0.08em] text-muted-foreground backdrop-blur">
-          {mode === 'repeat' ? '拖动调整平铺起点，滚轮或滑杆调整平铺尺寸' : '拖动调整位置，滚轮或滑杆缩放'}
+          {mode === 'repeat'
+            ? '拖动调整平铺起点，滚轮或滑杆调整平铺尺寸'
+            : '拖动调整位置，滚轮或滑杆缩放'}
         </div>
       </div>
 
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between text-sm text-muted-foreground">
-          <span>缩放</span>
-          <span>{transform.zoom.toFixed(2)}x</span>
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>缩放比例</span>
+          <span className="font-mono font-medium text-foreground">
+            {transform.zoom.toFixed(2)}x
+          </span>
         </div>
-        <input
-          type="range"
-          min={String(LOGIN_PAGE_IMAGE_MIN_ZOOM)}
-          max={String(LOGIN_PAGE_IMAGE_MAX_ZOOM)}
-          step="0.01"
-          value={transform.zoom}
-          className="w-full accent-[hsl(var(--primary))]"
-          onChange={handleZoomChange}
-        />
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            className="size-7 shrink-0"
+            aria-label="缩小图片"
+            onClick={() =>
+              applyZoomAtPoint(transform.zoom - zoomStep, frameSize.width / 2, frameSize.height / 2)
+            }
+            disabled={transform.zoom <= LOGIN_PAGE_IMAGE_MIN_ZOOM}
+          >
+            <MinusIcon className="size-3.5" />
+          </Button>
+          <input
+            type="range"
+            min={String(LOGIN_PAGE_IMAGE_MIN_ZOOM)}
+            max={String(LOGIN_PAGE_IMAGE_MAX_ZOOM)}
+            step="0.01"
+            value={transform.zoom}
+            aria-label="图片缩放滑杆"
+            className="w-full cursor-pointer accent-primary"
+            onChange={handleZoomChange}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            className="size-7 shrink-0"
+            aria-label="放大图片"
+            onClick={() =>
+              applyZoomAtPoint(transform.zoom + zoomStep, frameSize.width / 2, frameSize.height / 2)
+            }
+            disabled={transform.zoom >= LOGIN_PAGE_IMAGE_MAX_ZOOM}
+          >
+            <PlusIcon className="size-3.5" />
+          </Button>
+        </div>
       </div>
 
       <div className="flex items-center justify-between text-xs text-muted-foreground">

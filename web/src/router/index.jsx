@@ -35,6 +35,10 @@ const router = createBrowserRouter([
     element: withSuspense(<Login />),
   },
   {
+    path: '/register',
+    element: withSuspense(<Login initialMode="register" />),
+  },
+  {
     path: '/',
     element: (
       <ProtectedRoute>

@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_MAX_REQUESTS: int = Field(default=60, description="时间窗口内最大请求数")
     RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, description="时间窗口大小（秒）")
 
+    # Registration settings.
+    REGISTRATION_ENABLED: bool = Field(default=False, description="是否开放用户自主注册")
+
     # Password policy settings.
     PASSWORD_MIN_LENGTH: int = Field(default=8, description="密码最小长度")
     PASSWORD_REQUIRE_UPPERCASE: bool = Field(default=True, description="是否要求包含大写字母")

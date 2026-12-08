@@ -5,7 +5,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from app.core.dependency import AuthControl, CurrentUser
 from app.core.exceptions import AuthenticationError, ValidationError
 from app.schemas.base import Success
-from app.schemas.login import CredentialsSchema
+from app.schemas.login import CredentialsSchema, RegisterSchema
 from app.schemas.users import ProfileUpdate, UpdatePassword
 from app.settings import settings
 from app.services import auth_service
@@ -47,6 +47,15 @@ async def login_access_token(credentials: CredentialsSchema, request: Request, r
     return Success(data=build_public_token_payload(payload))
 
 
+@router.post("/register", summary="用户注册", openapi_extra={"skip_api_catalog": True})
+async def register_user(req_in: RegisterSchema, request: Request, response: Response):
+    client_ip = AuthControl.get_client_ip(request)
+    await AuthControl.enforce_rate_limit(f"register:{client_ip}")
+    payload = await auth_service.register(req_in)
+    set_refresh_token_cookie(response, payload["refresh_token"])
+    return Success(data=build_public_token_payload(payload), msg="注册成功")
+
+
 @router.post("/refresh_token", summary="刷新访问令牌")
 async def refresh_token(
     raw_request: Request,
@@ -78,6 +87,8 @@ async def get_app_meta():
             "notification_position": settings.NOTIFICATION_POSITION,
             "notification_duration": settings.NOTIFICATION_DURATION,
             "notification_visible_toasts": settings.NOTIFICATION_VISIBLE_TOASTS,
+            "registration_enabled": settings.REGISTRATION_ENABLED,
+            "password_policy": get_password_policy(),
         }
     )
 

@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
 import app.application as app_module
+from app.api.catalog import build_api_catalog_route_definitions
 from app.controllers.upload import upload_controller
 from app.core.dependency import AuthControl
 from app.repositories.api_repository import ApiRepository
@@ -276,6 +277,7 @@ class SystemSettingServiceTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_update_security_settings_normalizes_whitelist_and_applies_runtime_payload(self) -> None:
         saved_payload: dict = {}
         original_values = {
+            "REGISTRATION_ENABLED": settings.REGISTRATION_ENABLED,
             "PASSWORD_MIN_LENGTH": settings.PASSWORD_MIN_LENGTH,
             "PASSWORD_REQUIRE_UPPERCASE": settings.PASSWORD_REQUIRE_UPPERCASE,
             "PASSWORD_REQUIRE_LOWERCASE": settings.PASSWORD_REQUIRE_LOWERCASE,
@@ -296,6 +298,7 @@ class SystemSettingServiceTestCase(unittest.IsolatedAsyncioTestCase):
             return saved_payload or default
 
         payload = SecuritySettingsUpdate(
+            registration_enabled=True,
             password_min_length=10,
             password_require_uppercase=True,
             password_require_lowercase=True,
@@ -321,6 +324,9 @@ class SystemSettingServiceTestCase(unittest.IsolatedAsyncioTestCase):
             ):
                 data = await system_setting_service.update_security_settings(payload)
 
+            self.assertTrue(saved_payload["registration_enabled"])
+            self.assertTrue(settings.REGISTRATION_ENABLED)
+            self.assertTrue(data["registration_enabled"])
             self.assertEqual(saved_payload["ip_whitelist"], "127.0.0.1,192.168.1.10")
             self.assertEqual(settings.PASSWORD_MIN_LENGTH, 10)
             self.assertEqual(settings.RATE_LIMIT_MAX_REQUESTS, 120)
@@ -432,6 +438,69 @@ class ApiCatalogFilterTestCase(unittest.TestCase):
 
         with patch("app.application.register_routers", side_effect=fake_register_routers):
             with self.assertRaisesRegex(ValueError, "must declare summary"):
+                app_module.create_app()
+
+    def test_nested_included_routers_are_scanned_for_api_catalog(self) -> None:
+        async def dummy_dependency():
+            return None
+
+        leaf_router = APIRouter()
+
+        @leaf_router.get("/list", summary="查看嵌套列表")
+        async def nested_list():
+            return None
+
+        @leaf_router.get("/hidden", summary="跳过目录", openapi_extra={"skip_api_catalog": True})
+        async def nested_hidden():
+            return None
+
+        public_router = APIRouter()
+
+        @public_router.get("/ping", summary="公开探活")
+        async def public_ping():
+            return None
+
+        v1_router = APIRouter()
+        v1_router.include_router(leaf_router, prefix="/items", tags=["条目管理"], dependencies=[Depends(dummy_dependency)])
+        v1_router.include_router(public_router, prefix="/public", tags=["公开模块"])
+
+        root_router = APIRouter()
+        root_router.include_router(v1_router, prefix="/v1")
+
+        definitions = ApiRepository.build_route_definitions(root_router.routes, path_prefix="/api")
+
+        self.assertEqual(len(definitions), 1)
+        self.assertEqual(definitions[0].method, "GET")
+        self.assertEqual(definitions[0].path, "/api/v1/items/list")
+        self.assertEqual(definitions[0].summary, "查看嵌套列表")
+        self.assertEqual(definitions[0].tags, "条目管理")
+
+    def test_build_api_catalog_route_definitions_scans_application_routes(self) -> None:
+        definitions = build_api_catalog_route_definitions()
+        route_keys = {(item.method, item.path) for item in definitions}
+
+        self.assertGreater(len(definitions), 0)
+        self.assertIn(("GET", "/api/v1/user/list"), route_keys)
+        self.assertIn(("POST", "/api/v1/api/refresh"), route_keys)
+        self.assertIn(("GET", "/api/v1/auditlog/detail/{log_id}"), route_keys)
+        self.assertNotIn(("POST", "/api/v1/base/access_token"), route_keys)
+        self.assertNotIn(("GET", "/api/v1/system_settings/application"), route_keys)
+
+    def test_create_app_rejects_nested_routes_without_summary(self) -> None:
+        original_register_routers = app_module.register_routers
+
+        def fake_register_routers(app: FastAPI, prefix: str = "/api") -> None:
+            original_register_routers(app, prefix=prefix)
+            nested_router = APIRouter()
+
+            @nested_router.get("/missing-nested-summary")
+            async def missing_nested_summary_route():
+                return None
+
+            app.include_router(nested_router, prefix=f"{prefix}/nested")
+
+        with patch("app.application.register_routers", side_effect=fake_register_routers):
+            with self.assertRaisesRegex(ValueError, "/api/nested/missing-nested-summary must declare summary"):
                 app_module.create_app()
 
 

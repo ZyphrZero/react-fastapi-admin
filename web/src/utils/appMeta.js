@@ -1,3 +1,5 @@
+import { DEFAULT_PASSWORD_POLICY } from '@/utils/passwordStrength'
+
 export const APP_META_UPDATED_EVENT = 'app:meta-updated'
 
 export const defaultAppMeta = {
@@ -12,6 +14,8 @@ export const defaultAppMeta = {
   notification_position: 'top-right',
   notification_duration: 4000,
   notification_visible_toasts: 3,
+  registration_enabled: false,
+  password_policy: DEFAULT_PASSWORD_POLICY,
 }
 
 export const dispatchAppMetaUpdated = (payload = {}) => {

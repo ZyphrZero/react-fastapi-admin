@@ -134,8 +134,8 @@ export const handleAuthError = (status) => {
     if (status === 401) {
         clearSession()
 
-        // Avoid redirecting repeatedly on the login page.
-        if (window.location.pathname !== '/login') {
+        // Avoid redirecting repeatedly on public auth pages.
+        if (window.location.pathname !== '/login' && window.location.pathname !== '/register') {
             window.location.href = '/login'
         }
         return true
