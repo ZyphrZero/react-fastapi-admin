@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import os
 import platform
+import socket
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 
 from granian import Granian
@@ -29,7 +31,37 @@ async def run_with_database_context(operation: AsyncOperation) -> None:
         await runtime.close()
 
 
+def ensure_bind_address_available(host: str, port: int) -> None:
+    """Fail fast if another process already holds the target port (including Windows 127.0.0.1 shadowing of 0.0.0.0)."""
+    try:
+        candidates = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+
+    checked: set[tuple[int, tuple]] = set()
+    for family, socktype, proto, _, sockaddr in candidates:
+        key = (family, sockaddr)
+        if key in checked:
+            continue
+        checked.add(key)
+
+        with socket.socket(family, socktype, proto) as sock:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            elif hasattr(socket, "SO_REUSEADDR"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(sockaddr)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"端口 {port} 已被其他进程占用（{host}:{port} 无法独占绑定，"
+                    f"Windows 下常见于其他程序占用了 127.0.0.1:{port}）。"
+                    f"请关闭占用进程，或在 .env 中修改 PORT 后重试。"
+                ) from exc
+
+
 def serve() -> None:
+    ensure_bind_address_available(settings.HOST, settings.PORT)
     server_options = build_server_options()
     Granian(
         "app.asgi:app",
@@ -123,10 +155,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "serve":
-        serve()
+        try:
+            serve()
+        except RuntimeError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
         return 0
 
     return asyncio.run(execute_async_command(args))
 
 
-__all__ = ["build_parser", "main", "serve"]
+__all__ = ["build_parser", "ensure_bind_address_available", "main", "serve"]
