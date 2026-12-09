@@ -80,6 +80,7 @@ class AuditLogRepository:
         *,
         request_id: str = "",
         username: str = "",
+        user_ids: list[int] | None = None,
         module: str = "",
         modules: str = "",
         method: str = "",
@@ -91,6 +92,7 @@ class AuditLogRepository:
         operation_type: str = "",
         log_level: str = "",
         keyword: str = "",
+        keyword_user_ids: list[int] | None = None,
         min_response_time: int | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
@@ -99,7 +101,7 @@ class AuditLogRepository:
 
         if keyword and keyword.strip():
             kw = keyword.strip()
-            q &= (
+            kw_q = (
                 Q(path__icontains=kw)
                 | Q(summary__icontains=kw)
                 | Q(username__icontains=kw)
@@ -108,10 +110,16 @@ class AuditLogRepository:
                 | Q(request_id__icontains=kw)
                 | Q(error_msg__icontains=kw)
             )
+            if keyword_user_ids:
+                kw_q |= Q(user_id__in=keyword_user_ids)
+            q &= kw_q
         if request_id and request_id.strip():
             q &= Q(request_id__icontains=request_id.strip())
         if username and username.strip():
             q &= Q(username__icontains=username.strip())
+        if user_ids is not None:
+            # Avoid passing an empty list to `user_id__in=[]`, which generates invalid SQL `IN ()`.
+            q &= Q(user_id__in=user_ids) if user_ids else Q(user_id=-1)
         if modules and modules.strip():
             module_values = [item.strip() for item in modules.split(",") if item.strip()]
             normalized_values: list[str] = []

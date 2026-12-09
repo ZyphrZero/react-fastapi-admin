@@ -113,6 +113,7 @@ const DEFAULT_SUMMARY = {
 const createInitialSearchValues = () => ({
   path: '',
   username: '',
+  user_uuid: '',
   modules: [],
   request_id: '',
   summary: '',
@@ -144,6 +145,7 @@ const buildSearchParams = (values = {}) => {
 
   if (values.path?.trim()) nextParams.path = values.path.trim()
   if (values.username?.trim()) nextParams.username = values.username.trim()
+  if (values.user_uuid?.trim()) nextParams.user_uuid = values.user_uuid.trim()
   if (Array.isArray(values.modules) && values.modules.length > 0) {
     nextParams.modules = values.modules.join(',')
   }
@@ -234,6 +236,7 @@ const AuditLogTableRow = memo(function AuditLogTableRow({
   onOpenDetail,
   onQuickFilterModule,
   onQuickFilterUser,
+  onQuickFilterUserUuid,
   onToggleSelectedRow,
 }) {
   const levelMeta = getLogLevelMeta(log.log_level)
@@ -279,7 +282,23 @@ const AuditLogTableRow = memo(function AuditLogTableRow({
           >
             {log.username || 'system'}
           </button>
-          <div className="text-xs text-muted-foreground">UID: {log.user_id || '-'}</div>
+          {log.user_uuid ? (
+            <button
+              type="button"
+              onClick={() => onQuickFilterUserUuid(log.user_uuid)}
+              title="点击按此 UID 筛选"
+              className="w-fit text-left font-mono text-xs text-muted-foreground hover:text-primary hover:underline"
+            >
+              UID: {log.user_uuid}
+            </button>
+          ) : (
+            <div
+              className="font-mono text-xs text-muted-foreground"
+              title={log.user_id ? '未匹配到公开 UID（可能为用户已删除）' : undefined}
+            >
+              {log.user_id ? `ID: #${log.user_id}` : 'UID: -'}
+            </div>
+          )}
         </div>
       </TableCell>
 
@@ -581,6 +600,15 @@ const AuditLog = () => {
       if (!username) return
       const nextUsername = searchValues.username === username ? '' : username
       void resetPaginationAndFetch({ ...searchValues, username: nextUsername })
+    },
+    [resetPaginationAndFetch, searchValues],
+  )
+
+  const handleQuickFilterUserUuid = useCallback(
+    (userUuid) => {
+      if (!userUuid) return
+      const nextUserUuid = searchValues.user_uuid === userUuid ? '' : userUuid
+      void resetPaginationAndFetch({ ...searchValues, user_uuid: nextUserUuid })
     },
     [resetPaginationAndFetch, searchValues],
   )
@@ -940,6 +968,7 @@ const AuditLog = () => {
                   onOpenDetail={openDetail}
                   onQuickFilterModule={handleQuickFilterModule}
                   onQuickFilterUser={handleQuickFilterUser}
+                  onQuickFilterUserUuid={handleQuickFilterUserUuid}
                   onToggleSelectedRow={toggleSelectedRow}
                 />
               ))}
@@ -1132,9 +1161,9 @@ const AuditLog = () => {
 
       <Card>
         <CardContent className="flex flex-col gap-4">
-          <form onSubmit={handleSearch} className="flex flex-col gap-3">
-            <FieldGroup className="grid gap-3 md:grid-cols-2 xl:grid-cols-[1.15fr_0.85fr_11rem_8.5rem_10.5rem_auto] xl:items-end">
-              <Field>
+          <form onSubmit={handleSearch} className="@container flex flex-col gap-3">
+            <FieldGroup className="grid gap-3 @md:grid-cols-2 @md:items-end @2xl:grid-cols-3 @[76rem]:grid-cols-[minmax(10rem,1.1fr)_minmax(7.5rem,0.75fr)_minmax(8rem,0.85fr)_10.5rem_8rem_10rem_auto]">
+              <Field className="min-w-0">
                 <FieldLabel htmlFor="audit-path">请求路径</FieldLabel>
                 <Input
                   id="audit-path"
@@ -1146,7 +1175,7 @@ const AuditLog = () => {
                 />
               </Field>
 
-              <Field>
+              <Field className="min-w-0">
                 <FieldLabel htmlFor="audit-username">操作人</FieldLabel>
                 <Input
                   id="audit-username"
@@ -1154,6 +1183,18 @@ const AuditLog = () => {
                   value={searchValues.username}
                   onChange={(event) =>
                     setSearchValues((current) => ({ ...current, username: event.target.value }))
+                  }
+                />
+              </Field>
+
+              <Field className="min-w-0">
+                <FieldLabel htmlFor="audit-user-uuid">用户 UID</FieldLabel>
+                <Input
+                  id="audit-user-uuid"
+                  placeholder="例如 qrw9yr6nwh"
+                  value={searchValues.user_uuid}
+                  onChange={(event) =>
+                    setSearchValues((current) => ({ ...current, user_uuid: event.target.value }))
                   }
                 />
               </Field>
@@ -1236,6 +1277,7 @@ const AuditLog = () => {
                     advancedFilterCount === 0 &&
                     !searchValues.path &&
                     !searchValues.username &&
+                    !searchValues.user_uuid &&
                     searchValues.modules.length === 0 &&
                     searchValues.method === 'all' &&
                     searchValues.status_group === 'all'

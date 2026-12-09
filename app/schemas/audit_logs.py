@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 class AuditLogExportRequest(BaseModel):
     request_id: str = Field(default="", max_length=64, description="请求追踪ID")
     username: str = Field(default="", max_length=64, description="操作人名称")
+    user_uuid: str = Field(default="", max_length=64, description="操作人UID")
     module: str = Field(default="", max_length=64, description="功能模块（模糊匹配）")
     modules: str = Field(default="", max_length=500, description="多选功能模块，逗号分隔精确匹配")
     method: str = Field(default="", max_length=16, description="请求方法")
@@ -27,6 +28,7 @@ class AuditLogExportRequest(BaseModel):
     @field_validator(
         "request_id",
         "username",
+        "user_uuid",
         "module",
         "modules",
         "method",

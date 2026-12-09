@@ -11,11 +11,12 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
+from app.api.v1.auditlog.auditlog import router as auditlog_router
 from app.api.v1.base.base import attach_audit_user_from_token_payload
 from app.core.dependency import AuthControl
 from app.core.exceptions import AuthorizationError, InvalidParameterError, RecordNotFoundError
 from app.core.middlewares import HttpAuditLogMiddleware, RequestIdMiddleware
-from app.models.admin import Api, AuditLog, Role
+from app.models.admin import Api, AuditLog, Role, User
 from app.repositories.api_repository import ApiRepository, ApiRouteDefinition
 from app.schemas.apis import ApiBatchTagsUpdate, ApiTagRename, ApiUpdate
 from app.schemas.audit_logs import AuditLogExportRequest
@@ -433,6 +434,158 @@ class AuditLogDetailWorkbenchAndServiceTestCase(unittest.TestCase):
             self.assertEqual([item["id"] for item in remaining["data"]], [recent_warn.id])
 
         run_db_scenario(scenario())
+
+    def test_user_uuid_backfill_and_uid_filtering_across_list_detail_and_export(self) -> None:
+        async def scenario():
+            await init_sqlite_memory_for_transactions()
+
+            admin_user = await User.create(
+                uuid="qrw9yr6nwh",
+                username="admin",
+                nickname="管理员",
+                password="hashed-password",
+                is_active=True,
+                is_superuser=True,
+            )
+            alice_user = await User.create(
+                uuid="ab34cd56ef",
+                username="alice",
+                nickname="Alice",
+                password="hashed-password",
+                is_active=True,
+                is_superuser=False,
+            )
+
+            admin_log = await AuditLog.create(
+                request_id="req-uid-admin-01",
+                user_id=admin_user.id,
+                username=admin_user.username,
+                module="角色管理",
+                summary="查看角色列表",
+                method="GET",
+                path="/api/v1/role/list",
+                status=200,
+                response_code=200,
+                response_time=12,
+                ip_address="127.0.0.1",
+                operation_type="查询",
+                log_level="info",
+            )
+            alice_log = await AuditLog.create(
+                request_id="req-uid-alice-02",
+                user_id=alice_user.id,
+                username=alice_user.username,
+                module="用户管理",
+                summary="查看用户列表",
+                method="GET",
+                path="/api/v1/user/list",
+                status=200,
+                response_code=200,
+                response_time=15,
+                ip_address="127.0.0.1",
+                operation_type="查询",
+                log_level="info",
+            )
+            orphan_log = await AuditLog.create(
+                request_id="req-uid-deleted-03",
+                user_id=99999,
+                username="former_user",
+                module="基础模块",
+                summary="获取token",
+                method="POST",
+                path="/api/v1/base/access_token",
+                status=200,
+                response_code=200,
+                response_time=20,
+                ip_address="127.0.0.1",
+                operation_type="登录",
+                log_level="info",
+            )
+            anon_log = await AuditLog.create(
+                request_id="req-uid-anon-04",
+                user_id=0,
+                username="",
+                module="基础模块",
+                summary="查看应用元信息",
+                method="GET",
+                path="/api/v1/base/app_meta",
+                status=200,
+                response_code=200,
+                response_time=5,
+                ip_address="127.0.0.1",
+                operation_type="查询",
+                log_level="info",
+            )
+
+            # 1. Batch backfill on list.
+            all_logs = await audit_log_service.list_audit_logs(page_size=20)
+            by_id = {row["id"]: row for row in all_logs["data"]}
+            self.assertEqual(by_id[admin_log.id]["user_uuid"], "qrw9yr6nwh")
+            self.assertEqual(by_id[alice_log.id]["user_uuid"], "ab34cd56ef")
+            self.assertEqual(by_id[orphan_log.id]["user_uuid"], "")
+            self.assertEqual(by_id[anon_log.id]["user_uuid"], "")
+
+            # 2. Exact, partial, and case-insensitive UID filters.
+            exact_res = await audit_log_service.list_audit_logs(user_uuid="qrw9yr6nwh")
+            self.assertEqual(exact_res["total"], 1)
+            self.assertEqual(exact_res["data"][0]["id"], admin_log.id)
+            self.assertEqual(exact_res["data"][0]["user_uuid"], "qrw9yr6nwh")
+
+            partial_res = await audit_log_service.list_audit_logs(user_uuid="AB34CD")
+            self.assertEqual(partial_res["total"], 1)
+            self.assertEqual(partial_res["data"][0]["id"], alice_log.id)
+
+            # 3. Non-existent UID returns empty cleanly (no SQL IN () error).
+            missing_res = await audit_log_service.list_audit_logs(user_uuid="no_such_uid")
+            self.assertEqual(missing_res["total"], 0)
+            self.assertEqual(missing_res["data"], [])
+
+            # 4. Keyword search also matches by short UID.
+            keyword_res = await audit_log_service.list_audit_logs(keyword="qrw9yr6nwh")
+            self.assertEqual(keyword_res["total"], 1)
+            self.assertEqual(keyword_res["data"][0]["id"], admin_log.id)
+
+            # 5. Detail endpoint backfills user_uuid.
+            detail = await audit_log_service.get_audit_log_detail(admin_log.id)
+            self.assertEqual(detail["user_uuid"], "qrw9yr6nwh")
+            orphan_detail = await audit_log_service.get_audit_log_detail(orphan_log.id)
+            self.assertEqual(orphan_detail["user_uuid"], "")
+
+            # 6. Export supports user_uuid filter and outputs 用户UID column.
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                with patch("app.services.audit_log_service.AUDIT_EXPORT_DIR", Path(tmp_dir)):
+                    export_res = await audit_log_service.export_audit_logs(
+                        AuditLogExportRequest(user_uuid="qrw9yr6nwh")
+                    )
+                    self.assertEqual(export_res["count"], 1)
+                    resolved_path = audit_log_service.resolve_export_file_path(export_res["filename"])
+                    with resolved_path.open("r", encoding="utf-8-sig") as handle:
+                        rows = list(csv.DictReader(handle))
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]["用户UID"], "qrw9yr6nwh")
+                    self.assertEqual(rows[0]["用户名"], "admin")
+
+        run_db_scenario(scenario())
+
+    def test_auditlog_list_route_passes_user_uuid_query_param(self) -> None:
+        app = FastAPI()
+        app.include_router(auditlog_router, prefix="/api/v1/auditlog")
+
+        mock_list = AsyncMock(
+            return_value={
+                "data": [{"id": 1, "user_id": 1, "user_uuid": "qrw9yr6nwh", "username": "admin"}],
+                "total": 1,
+                "page_size": 50,
+                "has_more": False,
+                "next_cursor": None,
+            }
+        )
+        with patch.object(audit_log_service, "list_audit_logs", new=mock_list):
+            resp = TestClient(app).get("/api/v1/auditlog/list", params={"user_uuid": "qrw9yr6nwh", "page_size": 50})
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["data"][0]["user_uuid"], "qrw9yr6nwh")
+        self.assertEqual(mock_list.await_args.kwargs["user_uuid"], "qrw9yr6nwh")
 
 
 if __name__ == "__main__":

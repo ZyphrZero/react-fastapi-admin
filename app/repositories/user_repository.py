@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from tortoise import Tortoise
 from tortoise.expressions import F, Q
 
@@ -37,6 +39,20 @@ class UserRepository(BaseRepository[User, UserCreate, UserUpdate]):
 
     async def get_by_username(self, username: str) -> User | None:
         return await self.model.filter(username=username).first()
+
+    async def list_uuid_map_by_ids(self, user_ids: Iterable[int]) -> dict[int, str]:
+        unique_ids = sorted({int(uid) for uid in user_ids if uid and int(uid) > 0})
+        if not unique_ids:
+            return {}
+        rows = await self.model.filter(id__in=unique_ids).values("id", "uuid")
+        return {int(row["id"]): str(row["uuid"] or "") for row in rows if row.get("uuid")}
+
+    async def list_ids_by_uuid(self, user_uuid: str) -> list[int]:
+        cleaned = (user_uuid or "").strip()
+        if not cleaned:
+            return []
+        ids = await self.model.filter(uuid__icontains=cleaned).values_list("id", flat=True)
+        return [int(uid) for uid in ids]
 
     async def list_users(
         self,

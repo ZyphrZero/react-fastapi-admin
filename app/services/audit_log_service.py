@@ -14,6 +14,7 @@ from typing import Any
 from app.core.exceptions import AuthorizationError, InvalidParameterError, RecordNotFoundError
 from app.models.admin import User
 from app.repositories.audit_log_repository import audit_log_repository
+from app.repositories.user_repository import user_repository
 from app.schemas.audit_logs import AuditLogExportRequest
 from app.settings import settings
 from app.utils.datetime_utils import app_now, normalize_app_datetime
@@ -29,6 +30,7 @@ EXPORT_FIELD_MAP: tuple[tuple[str, str], ...] = (
     ("ID", "id"),
     ("请求追踪ID", "request_id"),
     ("用户ID", "user_id"),
+    ("用户UID", "user_uuid"),
     ("用户名", "username"),
     ("功能模块", "module"),
     ("请求描述", "summary"),
@@ -254,6 +256,33 @@ class AuditLogService:
         if not getattr(actor, "is_superuser", False):
             raise AuthorizationError(detail)
 
+    @staticmethod
+    async def _attach_user_uuids(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not rows:
+            return rows
+        user_ids = [int(row["user_id"]) for row in rows if row.get("user_id") and int(row["user_id"]) > 0]
+        uuid_map = await user_repository.list_uuid_map_by_ids(user_ids)
+        for row in rows:
+            raw_uid = row.get("user_id")
+            row["user_uuid"] = uuid_map.get(int(raw_uid), "") if raw_uid and int(raw_uid) > 0 else ""
+        return rows
+
+    @staticmethod
+    async def _resolve_uid_filters(
+        *,
+        user_uuid: str = "",
+        keyword: str = "",
+    ) -> tuple[list[int] | None, list[int] | None]:
+        matched_user_ids: list[int] | None = None
+        if user_uuid and user_uuid.strip():
+            matched_user_ids = await user_repository.list_ids_by_uuid(user_uuid)
+
+        keyword_user_ids: list[int] | None = None
+        if keyword and keyword.strip():
+            keyword_user_ids = await user_repository.list_ids_by_uuid(keyword)
+
+        return matched_user_ids, keyword_user_ids
+
     async def list_audit_logs(
         self,
         *,
@@ -261,6 +290,7 @@ class AuditLogService:
         cursor: str | None = None,
         request_id: str = "",
         username: str = "",
+        user_uuid: str = "",
         module: str = "",
         modules: str = "",
         method: str = "",
@@ -281,9 +311,14 @@ class AuditLogService:
         if normalized_start and normalized_end and normalized_start > normalized_end:
             raise InvalidParameterError("开始时间不能晚于结束时间")
 
+        matched_user_ids, keyword_user_ids = await self._resolve_uid_filters(
+            user_uuid=user_uuid,
+            keyword=keyword,
+        )
         base_q = audit_log_repository.build_query_filter(
             request_id=request_id,
             username=username,
+            user_ids=matched_user_ids,
             module=module,
             modules=modules,
             method=method,
@@ -295,18 +330,22 @@ class AuditLogService:
             operation_type=operation_type,
             log_level=log_level,
             keyword=keyword,
+            keyword_user_ids=keyword_user_ids,
             min_response_time=min_response_time,
             start_time=normalized_start,
             end_time=normalized_end,
         )
-        return await audit_log_repository.list_logs(
+        result = await audit_log_repository.list_logs(
             page_size=page_size,
             cursor=cursor,
             base_q=base_q,
         )
+        await self._attach_user_uuids(result["data"])
+        return result
 
     async def get_audit_log_detail(self, log_id: int) -> dict[str, Any]:
         detail = await audit_log_repository.get_detail(log_id)
+        await self._attach_user_uuids([detail])
         recent_actor_logs = await audit_log_repository.list_actor_timeline(
             current_log_id=int(detail["id"]),
             user_id=int(detail.get("user_id") or 0),
@@ -359,9 +398,14 @@ class AuditLogService:
         if normalized_start and normalized_end and normalized_start > normalized_end:
             raise InvalidParameterError("开始时间不能晚于结束时间")
 
+        matched_user_ids, keyword_user_ids = await self._resolve_uid_filters(
+            user_uuid=payload.user_uuid,
+            keyword=payload.keyword,
+        )
         base_q = audit_log_repository.build_query_filter(
             request_id=payload.request_id,
             username=payload.username,
+            user_ids=matched_user_ids,
             module=payload.module,
             modules=payload.modules,
             method=payload.method,
@@ -373,6 +417,7 @@ class AuditLogService:
             operation_type=payload.operation_type,
             log_level=payload.log_level,
             keyword=payload.keyword,
+            keyword_user_ids=keyword_user_ids,
             min_response_time=payload.min_response_time,
             start_time=normalized_start,
             end_time=normalized_end,
@@ -380,6 +425,7 @@ class AuditLogService:
         raw_rows = await audit_log_repository.list_for_export(base_q, limit=AUDIT_EXPORT_MAX_ROWS)
         truncated = len(raw_rows) > AUDIT_EXPORT_MAX_ROWS
         rows = raw_rows[:AUDIT_EXPORT_MAX_ROWS]
+        await self._attach_user_uuids(rows)
 
         timestamp = app_now().strftime("%Y%m%d%H%M%S")
         short_id = uuid.uuid4().hex[:6]

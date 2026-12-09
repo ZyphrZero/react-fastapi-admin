@@ -699,6 +699,15 @@ const AuditLogDetailDialog = ({
                             操作人: {activeLog.username}
                           </button>
                         ) : null}
+                        {activeLog.user_uuid ? (
+                          <button
+                            type="button"
+                            onClick={() => onApplyQuickFilter?.({ user_uuid: activeLog.user_uuid })}
+                            className="rounded-md border bg-muted/30 px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:border-border hover:text-foreground"
+                          >
+                            UID: {activeLog.user_uuid}
+                          </button>
+                        ) : null}
                         {activeLog.path ? (
                           <button
                             type="button"
@@ -773,8 +782,26 @@ const AuditLogDetailDialog = ({
                       <MetaRow label="操作账号">
                         <span>{activeLog.username || 'system'}</span>
                       </MetaRow>
-                      <MetaRow label="用户 ID">
-                        <span className="font-mono">{activeLog.user_id || '-'}</span>
+                      <MetaRow label="用户 UID">
+                        {activeLog.user_uuid ? (
+                          <button
+                            type="button"
+                            onClick={() => onCopyText?.(activeLog.user_uuid, '用户 UID')}
+                            title={
+                              activeLog.user_id
+                                ? `内部 ID: #${activeLog.user_id}，点击复制用户 UID`
+                                : '点击复制用户 UID'
+                            }
+                            className="inline-flex items-center gap-1 font-mono hover:text-primary"
+                          >
+                            <span>{activeLog.user_uuid}</span>
+                            <CopyIcon className="size-3 opacity-60" />
+                          </button>
+                        ) : (
+                          <span className="font-mono">
+                            {activeLog.user_id ? `#${activeLog.user_id}` : '-'}
+                          </span>
+                        )}
                       </MetaRow>
                       <MetaRow label="客户端 IP">
                         <button
