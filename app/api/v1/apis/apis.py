@@ -19,12 +19,12 @@ def _ensure_superuser(current_user: CurrentUser, detail: str = "只有超级管�
 async def list_api(
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(20, ge=1, le=200, description="每页数量"),
-    path: str | None = Query(None, description="API路径"),
-    summary: str | None = Query(None, description="API简介"),
-    method: str | None = Query(None, description="HTTP请求方法"),
-    tags: str | None = Query(None, description="API模块标签，多个以逗号分隔"),
-    keyword: str | None = Query(None, description="综合关键词（匹配路径、描述、标签）"),
-    status: str | None = Query(None, description="同步状态（synced/customized/stale）"),
+    path: str | None = Query(None, max_length=128, description="API路径"),
+    summary: str | None = Query(None, max_length=128, description="API简介"),
+    method: str | None = Query(None, max_length=32, description="HTTP请求方法"),
+    tags: str | None = Query(None, max_length=256, description="API模块标签，多个以逗号分隔"),
+    keyword: str | None = Query(None, max_length=128, description="综合关键词（匹配路径、描述、标签）"),
+    status: str | None = Query(None, max_length=32, description="同步状态（synced/customized/stale）"),
 ):
     return SuccessExtra(
         **(

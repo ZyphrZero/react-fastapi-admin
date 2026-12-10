@@ -314,10 +314,25 @@ class AuthService:
         if not update_data:
             return
 
+        storage_settings: dict | None = None
+        if "avatar" in update_data:
+            from app.controllers.upload import upload_controller
+            from app.services.system_setting_service import system_setting_service
+
+            if getattr(Tortoise, "_inited", False):
+                storage_settings = await system_setting_service.get_runtime_storage_settings()
+            else:
+                storage_settings = system_setting_service.build_default_storage_payload()
+            next_avatar = str(update_data.get("avatar") or "").strip()
+            if next_avatar and not upload_controller.is_managed_category_url(next_avatar, storage_settings, "avatar"):
+                raise ValidationError("头像地址必须为系统托管的头像资源链接")
+
         # Reload and save explicit fields so a cached User (password=None) can never wipe credentials.
         user = await user_repository.get(current_user.id)
         if not user:
             raise AuthenticationError("用户不存在或已被删除")
+
+        previous_avatar = str(getattr(user, "avatar", None) or "").strip()
 
         updated_fields: list[str] = []
         for key, value in update_data.items():
@@ -337,6 +352,22 @@ class AuthService:
             await user.save(update_fields=[*updated_fields, "updated_at"])
         except IntegrityError as exc:
             raise ValidationError("该邮箱地址已被其他用户使用") from exc
+
+        if (
+            "avatar" in updated_fields
+            and storage_settings is not None
+            and previous_avatar
+            and previous_avatar != str(getattr(user, "avatar", None) or "").strip()
+            and getattr(Tortoise, "_inited", False)
+        ):
+            try:
+                if await User.filter(avatar=previous_avatar).count() == 0:
+                    from app.controllers.upload import upload_controller
+
+                    await upload_controller.delete_scoped_file(previous_avatar, storage_settings, "avatar")
+            except Exception:
+                pass
+
         await invalidate_user_cache(user.id)
 
     async def logout(self, current_user: User) -> None:

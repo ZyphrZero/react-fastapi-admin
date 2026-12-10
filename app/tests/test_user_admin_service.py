@@ -29,24 +29,23 @@ class DummyUser:
 
 
 class UserAdminServiceResetPasswordTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_superuser_can_reset_own_password(self) -> None:
+    async def test_user_cannot_reset_own_password_via_admin_endpoint(self) -> None:
         user = DummyUser(is_superuser=True)
 
         with patch("app.services.user_admin_service.user_repository.get", new=AsyncMock(return_value=user)):
-            await user_admin_service.reset_user_password(
-                ResetPasswordRequest(user_id=1, new_password="NewPass1!"),
-                actor=user,
-            )
+            with self.assertRaisesRegex(ValidationError, "不能通过用户管理重置当前登录账户密码"):
+                await user_admin_service.reset_user_password(
+                    ResetPasswordRequest(user_id=1, new_password="NewPass1!"),
+                    actor=user,
+                )
 
-        self.assertTrue(user.saved)
-        self.assertEqual(user.session_version, 1)
-        self.assertTrue(verify_password("NewPass1!", user.password))
+        self.assertFalse(user.saved)
 
     async def test_superuser_cannot_reset_other_superuser_password(self) -> None:
         user = DummyUser(is_superuser=True)
 
         with patch("app.services.user_admin_service.user_repository.get", new=AsyncMock(return_value=user)):
-            with self.assertRaisesRegex(ValidationError, "不允许重置其他超级管理员密码"):
+            with self.assertRaisesRegex(ValidationError, "不允许重置超级管理员密码"):
                 await user_admin_service.reset_user_password(
                     ResetPasswordRequest(user_id=1, new_password="NewPass1!"),
                     actor=DummyUser(id=2, is_superuser=True),

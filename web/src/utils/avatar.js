@@ -21,7 +21,7 @@ export const resolveAvatarUrl = (avatar) => {
   }
 
   // Keep /static/... relative so both Vite dev proxy and same-origin production serving work consistently.
-  if (trimmed.startsWith('/static/') || trimmed.startsWith('/')) {
+  if (trimmed.startsWith('/static/') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
     return trimmed
   }
 

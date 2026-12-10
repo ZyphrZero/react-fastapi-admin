@@ -497,6 +497,9 @@ const UserManagement = () => {
   }
 
   const openResetPassword = (user) => {
+    if (!user || user.is_superuser || isSameUser(currentUser, user)) {
+      return
+    }
     setResetPasswordTarget(user)
     setResetPasswordVisible(true)
     setResetPasswordValues(createEmptyResetPasswordForm())
@@ -690,7 +693,7 @@ const UserManagement = () => {
             <TableBody>
               {users.map((user) => {
                 const isSelf = isSameUser(currentUser, user)
-                const canResetPassword = !user.is_superuser || isSelf
+                const canResetPassword = !user.is_superuser && !isSelf
                 const avatarUrl = resolveAvatarUrl(user.avatar)
 
                 return (
@@ -870,7 +873,11 @@ const UserManagement = () => {
                             </span>
                           </TooltipTrigger>
                           <TooltipContent>
-                            {canResetPassword ? '重置登录密码' : '不可重置其他超级管理员密码'}
+                            {isSelf
+                              ? '当前登录账户请前往个人中心验证原密码后修改'
+                              : canResetPassword
+                                ? '重置登录密码'
+                                : '不可重置超级管理员密码'}
                           </TooltipContent>
                         </Tooltip>
 

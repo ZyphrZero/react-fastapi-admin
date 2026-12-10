@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 from collections import Counter
+from collections.abc import AsyncIterator
 from datetime import datetime, time, timedelta
 from typing import Any
 
@@ -179,9 +180,12 @@ class AuditLogRepository:
 
         return q
 
-    async def list_available_modules(self) -> list[dict[str, Any]]:
+    async def list_available_modules(self, *, scope_q: Q | None = None) -> list[dict[str, Any]]:
+        query_filter = Q(is_deleted=False)
+        if scope_q is not None:
+            query_filter &= scope_q
         rows = (
-            await self.model.filter(is_deleted=False)
+            await self.model.filter(query_filter)
             .annotate(count=Count("id"))
             .group_by("module")
             .values("module", "count")
@@ -234,6 +238,7 @@ class AuditLogRepository:
         page_size: int,
         cursor: str | None,
         base_q: Q,
+        scope_q: Q | None = None,
     ) -> dict[str, Any]:
         paged_q = base_q
         if cursor:
@@ -248,7 +253,7 @@ class AuditLogRepository:
             .order_by("-created_at", "-id")
             .limit(page_size + 1)
             .values(*AUDIT_LOG_LIST_FIELDS),
-            self.list_available_modules(),
+            self.list_available_modules(scope_q=scope_q),
         )
 
         has_more = len(rows) > page_size
@@ -280,6 +285,7 @@ class AuditLogRepository:
         username: str,
         ip_address: str,
         limit: int = 8,
+        scope_q: Q | None = None,
     ) -> list[dict[str, Any]]:
         actor_q = Q(is_deleted=False)
         if user_id and user_id > 0:
@@ -290,6 +296,8 @@ class AuditLogRepository:
             actor_q &= Q(ip_address=ip_address)
         else:
             return []
+        if scope_q is not None:
+            actor_q &= scope_q
 
         rows = (
             await self.model.filter(actor_q)
@@ -341,7 +349,44 @@ class AuditLogRepository:
             .values(*AUDIT_LOG_EXPORT_FIELDS)
         )
 
-    async def get_statistics(self, days: int = 7) -> dict[str, Any]:
+    async def iter_export_batches(
+        self,
+        base_q: Q,
+        *,
+        limit: int = 50000,
+        batch_size: int = 2000,
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Stream export rows in keyset-paginated batches to avoid holding 50k rows in memory at once."""
+        fetched = 0
+        target_total = max(1, int(limit)) + 1
+        effective_batch = max(1, min(int(batch_size), target_total))
+        last_created_at: datetime | None = None
+        last_id: int | None = None
+
+        while fetched < target_total:
+            chunk_limit = min(effective_batch, target_total - fetched)
+            paged_q = base_q
+            if last_created_at is not None and last_id is not None:
+                paged_q = base_q & (
+                    Q(created_at__lt=last_created_at)
+                    | (Q(created_at=last_created_at) & Q(id__lt=last_id))
+                )
+            rows = list(
+                await self.model.filter(paged_q)
+                .order_by("-created_at", "-id")
+                .limit(chunk_limit)
+                .values(*AUDIT_LOG_EXPORT_FIELDS)
+            )
+            if not rows:
+                break
+            yield rows
+            fetched += len(rows)
+            if len(rows) < chunk_limit:
+                break
+            last_created_at = normalize_app_datetime(rows[-1]["created_at"])
+            last_id = int(rows[-1]["id"])
+
+    async def get_statistics(self, days: int = 7, *, scope_q: Q | None = None) -> dict[str, Any]:
         bounded_days = max(1, min(days, 30))
         today = app_today()
         today_start = datetime.combine(today, time.min)
@@ -352,11 +397,15 @@ class AuditLogRepository:
             (today - timedelta(days=bounded_days - 1 - i)).strftime("%Y-%m-%d"): 0 for i in range(bounded_days)
         }
 
-        rows = await self.model.filter(
+        stats_q = Q(
             created_at__gte=window_start,
             created_at__lt=window_end,
             is_deleted=False,
-        ).values("created_at", "module", "operation_type", "status", "response_time")
+        )
+        if scope_q is not None:
+            stats_q &= scope_q
+
+        rows = await self.model.filter(stats_q).values("created_at", "module", "operation_type", "status", "response_time")
 
         module_counter: Counter[str] = Counter()
         operation_counter: Counter[str] = Counter()

@@ -52,8 +52,8 @@ async def upload_files(_current_user: CurrentUser, files: List[UploadFile] = Fil
 
 @router.get("/list", summary="获取对象存储文件列表", response_model=FileListResp)
 async def list_files(
-    _current_user: CurrentUser,
-    prefix: Optional[str] = Query(None, description="路径前缀，例如 image/"),
+    current_user: CurrentUser,
+    prefix: Optional[str] = Query(None, max_length=256, description="路径前缀，例如 image/"),
     max_keys: int = Query(100, description="最大返回数量", gt=0, le=1000),
 ):
     """
@@ -67,14 +67,14 @@ async def list_files(
     Returns:
         FileListResp: 包含文件列表的响应
     """
-    result = await upload_service.list_files(prefix, max_keys)
+    result = await upload_service.list_files(prefix, max_keys, actor=current_user)
     return Success(data=result)
 
 
 @router.delete("/delete", summary="删除文件", response_model=FileDeleteResp)
 async def delete_file(
-    _current_user: CurrentUser,
-    file_key: str = Query(..., description="文件的对象存储键值或本地路径"),
+    current_user: CurrentUser,
+    file_key: str = Query(..., max_length=512, description="文件的对象存储键值或本地路径"),
 ):
     """
     删除对象存储或本地存储中的文件
@@ -86,14 +86,14 @@ async def delete_file(
     Returns:
         FileDeleteResp: 包含删除结果的响应
     """
-    result = await upload_service.delete_file(file_key)
+    result = await upload_service.delete_file(file_key, actor=current_user)
     return Success(data=result)
 
 
 @router.post("/set-public-acl", summary="批量设置文件ACL为公共读")
 async def set_public_acl(
     current_user: CurrentUser,
-    prefix: Optional[str] = Query(None, description="路径前缀，例如 image/"),
+    prefix: Optional[str] = Query(None, max_length=256, description="路径前缀，例如 image/"),
 ):
     """
     批量设置指定前缀下的文件ACL为公共读

@@ -6,6 +6,7 @@ import jwt
 from fastapi import Depends, Query, Request, Security
 from fastapi.routing import get_route_path
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from tortoise import Tortoise
 from tortoise.exceptions import DoesNotExist, IntegrityError
 from tortoise.expressions import F
 
@@ -35,6 +36,7 @@ class AuthControl:
     _trusted_proxy_ips: Set[str] = set(settings.trusted_proxy_ips)
     _trust_proxy_headers: bool = settings.TRUST_PROXY_HEADERS
     _last_rate_limit_cleanup: float = 0.0
+    _fallback_rate_limit_store: dict[str, tuple[int, int]] = {}
 
     @classmethod
     async def initialize(cls):
@@ -67,6 +69,20 @@ class AuthControl:
 
     @classmethod
     async def _increment_db_rate_limit(cls, bucket_key: str, expires_at: int) -> int:
+        if not getattr(Tortoise, "_inited", False):
+            now = int(time.time())
+            if len(cls._fallback_rate_limit_store) > 4096:
+                expired_keys = [k for k, (_, exp) in cls._fallback_rate_limit_store.items() if exp < now]
+                for k in expired_keys:
+                    cls._fallback_rate_limit_store.pop(k, None)
+                if len(cls._fallback_rate_limit_store) > 4096:
+                    cls._fallback_rate_limit_store.clear()
+            count, existing_exp = cls._fallback_rate_limit_store.get(bucket_key, (0, expires_at))
+            if existing_exp < now:
+                count = 0
+            next_count = count + 1
+            cls._fallback_rate_limit_store[bucket_key] = (next_count, expires_at)
+            return next_count
         updated = await RateLimitBucket.filter(bucket_key=bucket_key).update(
             count=F("count") + 1,
             expires_at=expires_at,
@@ -88,31 +104,25 @@ class AuthControl:
             return 1
 
     @classmethod
-    async def enforce_rate_limit(
+    async def _enforce_rate_limit_core(
         cls,
         key: str,
         *,
-        max_requests: int | None = None,
-        window_seconds: int | None = None,
+        max_requests: int,
+        window_seconds: int,
     ) -> None:
-        """
-        Enforce request rate limiting using Redis (when enabled) or race-safe DB buckets.
-        """
-        if not settings.RATE_LIMIT_ENABLED:
-            return
-
         current_time = int(time.time())
-        effective_max = max_requests if max_requests is not None else settings.RATE_LIMIT_MAX_REQUESTS
-        time_window = max(1, window_seconds if window_seconds is not None else settings.RATE_LIMIT_WINDOW_SECONDS)
+        effective_max = max(1, max_requests)
+        time_window = max(1, window_seconds)
         bucket = current_time // time_window
-        bucket_key = f"{key}:{bucket}"
+        bucket_key = f"{key}:{bucket}"[:255]
         expires_at = (bucket + 2) * time_window
 
         count = await cls._increment_redis_rate_limit(bucket_key, ttl_seconds=time_window * 2)
         if count is None:
             count = await cls._increment_db_rate_limit(bucket_key, expires_at)
             now_mono = time.monotonic()
-            if now_mono - cls._last_rate_limit_cleanup >= max(time_window, 60):
+            if getattr(Tortoise, "_inited", False) and now_mono - cls._last_rate_limit_cleanup >= max(time_window, 60):
                 cls._last_rate_limit_cleanup = now_mono
                 try:
                     await cls._clear_expired_data(current_time)
@@ -121,6 +131,48 @@ class AuthControl:
 
         if count > effective_max:
             raise RateLimitError("请求过于频繁，请稍后再试")
+
+    @classmethod
+    async def enforce_rate_limit(
+        cls,
+        key: str,
+        *,
+        max_requests: int | None = None,
+        window_seconds: int | None = None,
+    ) -> None:
+        """
+        Enforce general API request rate limiting when RATE_LIMIT_ENABLED is active.
+        """
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+
+        effective_max = max_requests if max_requests is not None else settings.RATE_LIMIT_MAX_REQUESTS
+        time_window = window_seconds if window_seconds is not None else settings.RATE_LIMIT_WINDOW_SECONDS
+        await cls._enforce_rate_limit_core(key, max_requests=effective_max, window_seconds=time_window)
+
+    @classmethod
+    async def enforce_auth_rate_limit(
+        cls,
+        key: str,
+        *,
+        max_requests: int | None = None,
+        window_seconds: int | None = None,
+    ) -> None:
+        """
+        Enforce brute-force rate limiting on auth endpoints regardless of general RATE_LIMIT_ENABLED.
+        """
+        effective_max = max_requests if max_requests is not None else settings.AUTH_RATE_LIMIT_MAX_REQUESTS
+        time_window = window_seconds if window_seconds is not None else settings.AUTH_RATE_LIMIT_WINDOW_SECONDS
+        await cls._enforce_rate_limit_core(key, max_requests=effective_max, window_seconds=time_window)
+
+    @classmethod
+    async def enforce_ip_pre_rate_limit(cls, client_ip: str) -> None:
+        """Enforce pre-audit IP-level rate limiting on /api/* when general rate limiting is enabled."""
+        if not settings.RATE_LIMIT_ENABLED:
+            return
+        max_requests = max(2, settings.RATE_LIMIT_MAX_REQUESTS * 2)
+        window_seconds = max(1, settings.RATE_LIMIT_WINDOW_SECONDS)
+        await cls._enforce_rate_limit_core(f"ip_pre:{client_ip}", max_requests=max_requests, window_seconds=window_seconds)
 
     @staticmethod
     def _is_ip_in_set(candidate: str, allowed_entries: Set[str]) -> bool:
@@ -157,31 +209,47 @@ class AuthControl:
         return cls._is_ip_in_set(client_ip, cls._ip_whitelist)
 
     @classmethod
+    def is_trusted_proxy_ip(cls, direct_ip: str) -> bool:
+        """Return whether the direct peer IP is an explicitly configured trusted reverse proxy."""
+        if not cls._trust_proxy_headers or not cls._trusted_proxy_ips:
+            return False
+        parsed = cls._parse_valid_ip(direct_ip)
+        if parsed is None:
+            return False
+        return cls._is_ip_in_set(parsed, cls._trusted_proxy_ips)
+
+    @classmethod
     def _get_client_ip(cls, request: Optional[Request]) -> str:
-        """Return the client IP address using right-to-left trusted-proxy parsing."""
+        """Return the client IP using strict multi-header right-to-left trusted-proxy parsing."""
         if not request or not request.client:
             return "0.0.0.0"
 
-        direct_ip = request.client.host
-        if not cls._trust_proxy_headers:
-            return direct_ip
-        if cls._trusted_proxy_ips and not cls._is_ip_in_set(direct_ip, cls._trusted_proxy_ips):
+        direct_ip = cls._parse_valid_ip(request.client.host) or request.client.host
+        if not cls.is_trusted_proxy_ip(direct_ip):
             return direct_ip
 
-        x_forwarded_for = request.headers.get("x-forwarded-for", "")
-        if x_forwarded_for:
-            # Reverse proxies append real client IPs on the right; walk right-to-left skipping trusted proxies.
-            hops = [part.strip() for part in x_forwarded_for.split(",") if part.strip()]
+        if hasattr(request.headers, "getlist"):
+            xff_headers = [val.strip() for val in request.headers.getlist("x-forwarded-for") if val and val.strip()]
+        else:
+            single = (request.headers.get("x-forwarded-for") or "").strip()
+            xff_headers = [single] if single else []
+
+        if xff_headers:
+            # Join multiple X-Forwarded-For headers in wire order and walk right-to-left.
+            # Stop immediately on any malformed hop instead of skipping into attacker-forged leftmost hops.
+            merged = ",".join(xff_headers)
+            hops = [part.strip() for part in merged.split(",") if part.strip()]
             for hop in reversed(hops):
                 parsed = cls._parse_valid_ip(hop)
                 if parsed is None:
-                    continue
-                if cls._trusted_proxy_ips and cls._is_ip_in_set(parsed, cls._trusted_proxy_ips):
+                    return direct_ip
+                if cls._is_ip_in_set(parsed, cls._trusted_proxy_ips):
                     continue
                 return parsed
+            return direct_ip
 
         x_real_ip = cls._parse_valid_ip(request.headers.get("x-real-ip", ""))
-        if x_real_ip:
+        if x_real_ip and not cls._is_ip_in_set(x_real_ip, cls._trusted_proxy_ips):
             return x_real_ip
 
         return direct_ip

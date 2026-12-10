@@ -7,6 +7,15 @@ const SESSION_UPDATED_EVENT = 'app:session-updated'
 const SESSION_SYNC_CHANNEL = 'app:session-sync'
 const storage = window.sessionStorage
 
+// Keep short-lived access tokens strictly in JS module memory rather than Web Storage;
+// page reloads silently exchange the HttpOnly refresh cookie using the refreshSession flag.
+let inMemoryAccessToken = null
+try {
+  storage.removeItem(ACCESS_TOKEN_KEY)
+} catch {
+  // Ignore storage cleanup failures in restricted browser contexts.
+}
+
 const sessionChannel =
   typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'
     ? new window.BroadcastChannel(SESSION_SYNC_CHANNEL)
@@ -24,6 +33,7 @@ const emitSessionUpdated = (broadcastType = null) => {
 }
 
 const clearLocalSessionOnly = () => {
+  inMemoryAccessToken = null
   storage.removeItem(ACCESS_TOKEN_KEY)
   storage.removeItem(REFRESH_SESSION_KEY)
   storage.removeItem(USER_INFO_KEY)
@@ -40,13 +50,14 @@ if (sessionChannel) {
   })
 }
 
-export const getAccessToken = () => storage.getItem(ACCESS_TOKEN_KEY)
+export const getAccessToken = () => inMemoryAccessToken
 
 export const setAccessToken = (token) => {
-  if (token) {
-    storage.setItem(ACCESS_TOKEN_KEY, token)
-  } else {
+  inMemoryAccessToken = token ? String(token) : null
+  try {
     storage.removeItem(ACCESS_TOKEN_KEY)
+  } catch {
+    // Ignore storage cleanup failures in restricted browser contexts.
   }
   emitSessionUpdated()
 }

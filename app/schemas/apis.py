@@ -43,7 +43,7 @@ class ApiUpdate(BaseModel):
 
 
 class ApiBatchTagsUpdate(BaseModel):
-    api_ids: list[int] = Field(..., min_length=1, description="要调整模块的 API ID 列表")
+    api_ids: list[int] = Field(..., min_length=1, max_length=1000, description="要调整模块的 API ID 列表")
     tags: str = Field(..., min_length=1, max_length=100, description="目标模块标签名称")
 
     @field_validator("tags", mode="before")

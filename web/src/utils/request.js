@@ -24,6 +24,9 @@ const refreshClient = ky.create({
   timeout: DEFAULT_TIMEOUT,
   retry: 0,
   credentials: 'include',
+  headers: {
+    'X-Requested-With': 'XMLHttpRequest',
+  },
   throwHttpErrors: false,
 })
 

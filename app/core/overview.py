@@ -4,8 +4,12 @@ import asyncio
 from collections import Counter
 from datetime import datetime, time, timedelta
 
+from tortoise.expressions import Q
+
 from app.models.admin import Api, AuditLog, Role, User
 from app.repositories import api_repository, role_repository
+from app.repositories.audit_log_repository import audit_log_repository
+from app.services.audit_log_service import audit_log_service
 from app.settings import settings
 from app.utils.datetime_utils import app_today
 
@@ -170,6 +174,17 @@ async def get_platform_overview(current_user: User | None = None) -> dict:
             "recent_activities": recent_activities,
         }
 
+    scope_q = await audit_log_service.build_actor_scope_q(current_user)
+    base_audit_q = Q(is_deleted=False)
+    if scope_q is not None:
+        base_audit_q &= scope_q
+
+    async def _load_daily_trend() -> dict[str, int]:
+        if scope_q is None:
+            return await AuditLog.get_logs_statistics(days=7)
+        stats = await audit_log_repository.get_statistics(days=7, scope_q=scope_q)
+        return dict(stats.get("daily_counts") or {})
+
     (
         user_total,
         active_user_total,
@@ -184,8 +199,8 @@ async def get_platform_overview(current_user: User | None = None) -> dict:
         User.filter(is_active=True).count(),
         Role.all().count(),
         Api.all().count(),
-        AuditLog.filter(created_at__gte=today_start, created_at__lt=today_end, is_deleted=False).count(),
-        AuditLog.filter(is_deleted=False)
+        AuditLog.filter(base_audit_q & Q(created_at__gte=today_start, created_at__lt=today_end)).count(),
+        AuditLog.filter(base_audit_q)
         .only(
             "id",
             "username",
@@ -201,8 +216,10 @@ async def get_platform_overview(current_user: User | None = None) -> dict:
         )
         .order_by("-created_at")
         .limit(8),
-        AuditLog.get_logs_statistics(days=7),
-        AuditLog.filter(created_at__gte=trend_start, created_at__lt=today_end, is_deleted=False).values("module", "status"),
+        _load_daily_trend(),
+        AuditLog.filter(base_audit_q & Q(created_at__gte=trend_start, created_at__lt=today_end)).values(
+            "module", "status"
+        ),
     )
 
     recent_activities = []

@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
+from weakref import WeakKeyDictionary
 
 from loguru import logger
 import orjson
 
 from app.settings import settings
+
+MAX_REDIS_DESERIALIZE_BYTES = 16 * 1024 * 1024
 
 
 def _dumps_cache_value(value: Any) -> str:
@@ -19,6 +22,10 @@ def _dumps_cache_value(value: Any) -> str:
 def _loads_cache_value(value: Any) -> Any:
     if not isinstance(value, (str, bytes)):
         return value
+    raw_len = len(value.encode("utf-8")) if isinstance(value, str) else len(value)
+    if raw_len > MAX_REDIS_DESERIALIZE_BYTES:
+        logger.warning(f"Redis 缓存载荷超过反序列化上限 ({raw_len} bytes)，拒绝解析")
+        return None
     try:
         return orjson.loads(value)
     except (orjson.JSONDecodeError, ValueError, TypeError):
@@ -43,14 +50,18 @@ class CustomRedisClient:
         self.port = config.get("port", 6379)
         self.db = config.get("db", 0)
         self.password = config.get("password", "")
+        self.ssl = bool(config.get("ssl", False))
         self.prefix = config.get("prefix", "")
         self._redis: Any = None
-        self._connect_lock: Optional[asyncio.Lock] = None
+        self._connect_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
     def _get_connect_lock(self) -> asyncio.Lock:
-        if self._connect_lock is None:
-            self._connect_lock = asyncio.Lock()
-        return self._connect_lock
+        loop = asyncio.get_running_loop()
+        lock = self._connect_locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._connect_locks[loop] = lock
+        return lock
 
     async def connect(self) -> None:
         """Connect to Redis under an async lock so concurrent callers never leak duplicate pools."""
@@ -67,6 +78,7 @@ class CustomRedisClient:
                 port=self.port,
                 db=self.db,
                 password=self.password if self.password else None,
+                ssl=self.ssl,
                 decode_responses=True,
                 encoding="utf-8",
                 socket_connect_timeout=2,
@@ -165,6 +177,10 @@ class CustomRedisClient:
         except Exception as exc:
             logger.error(f"Redis GET 操作失败: key={key}, error={exc}")
             return default
+
+    async def get_raw(self, key: str, default: Any = None) -> Any:
+        """Return the raw string value from Redis without JSON auto-deserialization."""
+        return await self.get(key, default=default, deserialize=False)
 
     async def delete(self, *keys: str) -> int:
         if self._redis is None:

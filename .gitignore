@@ -61,6 +61,8 @@ db.sqlite3-wal
 
 # 日志文件
 logs/
+/app/logs/
+/.runtime/
 *.log
 
 # 测试和覆盖率
@@ -129,7 +131,6 @@ backups/
 # Docker
 Dockerfile.prod
 docker-compose.override.yml
-.dockerignore
 
 # 云服务
 .terraform/

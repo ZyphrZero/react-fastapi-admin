@@ -6,6 +6,7 @@ import {
   getLoginPageImageLayout,
   LOGIN_PAGE_IMAGE_DEFAULT_TRANSFORM,
   normalizeLoginPageImageTransform,
+  sanitizeImageUrl,
 } from '@/utils/loginPageImageLayout'
 
 const defaultLoginPageImage = '/login-panel-illustration.svg'
@@ -175,7 +176,7 @@ const LoginPageImageStage = ({
   frameClassName,
   imageClassName,
 }) => {
-  const resolvedSrc = src?.trim() || defaultLoginPageImage
+  const resolvedSrc = sanitizeImageUrl(src) || defaultLoginPageImage
   const resolvedMode = ['cover', 'contain', 'fill', 'repeat'].includes(mode) ? mode : 'contain'
 
   return (

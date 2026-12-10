@@ -10,6 +10,7 @@ import {
   LOGIN_PAGE_IMAGE_MAX_ZOOM,
   LOGIN_PAGE_IMAGE_MIN_ZOOM,
   normalizeLoginPageImageTransform,
+  sanitizeImageUrl,
 } from '@/utils/loginPageImageLayout'
 
 const defaultLoginPageImage = '/login-panel-illustration.svg'
@@ -32,7 +33,7 @@ const LoginPageImageEditor = ({
   const [imageSize, setImageSize] = useState({ width: 0, height: 0 })
   const [frameSize, setFrameSize] = useState({ width: 0, height: 0 })
 
-  const resolvedSrc = src?.trim() || defaultLoginPageImage
+  const resolvedSrc = sanitizeImageUrl(src) || defaultLoginPageImage
   const currentSrc = failedSrc === resolvedSrc ? defaultLoginPageImage : resolvedSrc
   const transform = useMemo(
     () => normalizeLoginPageImageTransform({ zoom, positionX, positionY }),

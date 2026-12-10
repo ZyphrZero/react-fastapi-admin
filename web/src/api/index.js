@@ -20,6 +20,9 @@ export default {
         noNeedToken: true,
         noAuthRefresh: true,
         withCredentials: true,
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+        },
       }),
     getAppMeta: () => request.get('/base/app_meta', { noNeedToken: true, noAuthRefresh: true }),
     getOverview: () => request.get('/base/overview'),

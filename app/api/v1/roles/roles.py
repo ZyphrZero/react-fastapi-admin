@@ -12,13 +12,13 @@ router = APIRouter()
 async def list_role(
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(10, ge=1, le=1000, description="每页数量"),
-    role_name: str = Query("", description="角色名称、描述或ID，用于查询"),
+    role_name: str = Query("", max_length=128, description="角色名称、描述或ID，用于查询"),
 ):
     return SuccessExtra(**(await role_admin_service.list_roles(page=page, page_size=page_size, role_name=role_name)))
 
 
 @router.get("/get", summary="查看角色")
-async def get_role(role_id: int = Query(..., description="角色ID")):
+async def get_role(role_id: int = Query(..., ge=1, description="角色ID")):
     return Success(data=await role_admin_service.get_role_detail(role_id))
 
 
@@ -40,6 +40,6 @@ async def update_role(role_in: RoleUpdate, current_user: CurrentUser):
 
 
 @router.delete("/delete", summary="删除角色")
-async def delete_role(current_user: CurrentUser, role_id: int = Query(..., description="角色ID")):
+async def delete_role(current_user: CurrentUser, role_id: int = Query(..., ge=1, description="角色ID")):
     await role_admin_service.delete_role(role_id, actor=current_user)
     return Success(msg="删除成功")

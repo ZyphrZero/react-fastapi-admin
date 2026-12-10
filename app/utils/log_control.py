@@ -24,6 +24,13 @@ _SIZE_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3}
 _SIZE_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)\s*$", re.IGNORECASE)
 
 
+def _strip_log_control_chars(value: str) -> str:
+    """Strip ASCII control chars (CR, LF, ESC, NUL, DEL) to prevent log forging and terminal escape injection."""
+    if not value:
+        return ""
+    return "".join(ch for ch in value if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+
+
 def _parse_size_bytes(size_spec: str) -> int | None:
     match = _SIZE_PATTERN.match(str(size_spec or ""))
     if not match:
@@ -231,12 +238,12 @@ class AccessLogMiddleware:
         client_host = AuthControl.get_client_ip(Request(scope))
         method = scope.get("method", "")
         # Omit raw query string so tokens/credentials in query parameters are never written to access logs.
-        logged_target = path
+        logged_target = _strip_log_control_chars(path)[:256]
 
         user_agent = ""
         for header_name, header_value in scope.get("headers") or ():
             if header_name.lower() == b"user-agent":
-                user_agent = header_value.decode("latin-1")
+                user_agent = _strip_log_control_chars(header_value.decode("latin-1"))
                 break
 
         status_code: Optional[int] = None

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
+from weakref import WeakKeyDictionary
 
 from tortoise import Tortoise
 from tortoise.exceptions import IntegrityError
@@ -9,12 +11,35 @@ from tortoise.expressions import Q
 from app.core.exceptions import RecordNotFoundError, ValidationError
 from app.core.transactions import managed_transaction
 from app.core.user_cache import invalidate_user_cache
-from app.models import User
+from app.models import Role, User
 from app.repositories import role_repository, user_repository
 from app.schemas.users import ResetPasswordRequest, UserCreate, UserUpdate
 from app.services.admin_permission_service import admin_permission_service
 from app.services.auth_service import USER_RESPONSE_EXCLUDED_FIELDS
+from app.settings.config import settings
 from app.utils.password import get_password_hash, validate_password_strength, verify_password
+
+_superuser_mutation_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+
+
+def _get_superuser_mutation_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _superuser_mutation_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _superuser_mutation_locks[loop] = lock
+    return lock
+
+
+def _supports_row_for_update() -> bool:
+    if not getattr(Tortoise, "_inited", False):
+        return False
+    try:
+        conn = Tortoise.get_connection(settings.DB_CONNECTION)
+    except Exception:
+        return False
+    dialect = str(getattr(getattr(conn, "capabilities", None), "dialect", "") or "").lower()
+    return dialect in {"mysql", "postgres"}
 
 
 class UserAdminService:
@@ -192,28 +217,48 @@ class UserAdminService:
             and existing_user.is_active
             and (not next_is_superuser or not next_is_active)
         )
+        roles_changed = False
+        if user_in.role_ids is not None:
+            if getattr(Tortoise, "_inited", False):
+                current_role_ids = set(
+                    await Role.filter(user_roles__id=existing_user.id).values_list("id", flat=True)
+                )
+                roles_changed = current_role_ids != {int(role_id) for role_id in user_in.role_ids}
+            else:
+                roles_changed = True
         should_invalidate_sessions = (
             (existing_user.is_active and not next_is_active)
             or (existing_user.is_superuser and not next_is_superuser)
+            or roles_changed
         )
 
         try:
-            async with managed_transaction():
-                if loses_active_superuser and getattr(Tortoise, "_inited", False):
-                    if await user_repository.count_active_superusers() <= 1:
-                        raise ValidationError("不能降级或禁用最后一个活跃的超级管理员账户")
+            async with (_get_superuser_mutation_lock() if loses_active_superuser else nullcontext()):
+                async with managed_transaction():
+                    if loses_active_superuser and getattr(Tortoise, "_inited", False):
+                        if _supports_row_for_update():
+                            locked_ids = await (
+                                User.filter(is_superuser=True, is_active=True)
+                                .select_for_update()
+                                .values_list("id", flat=True)
+                            )
+                            active_superuser_count = len(locked_ids)
+                        else:
+                            active_superuser_count = await user_repository.count_active_superusers()
+                        if active_superuser_count <= 1:
+                            raise ValidationError("不能降级或禁用最后一个活跃的超级管理员账户")
 
-                user = existing_user
-                if update_data:
-                    user = await user_repository.update(user_in.id, update_data)
-                    if not user:
-                        raise RecordNotFoundError("用户不存在或更新失败")
+                    user = existing_user
+                    if update_data:
+                        user = await user_repository.update(user_in.id, update_data)
+                        if not user:
+                            raise RecordNotFoundError("用户不存在或更新失败")
 
-                if user_in.role_ids is not None:
-                    await user_repository.assign_roles(user, user_in.role_ids)
+                    if user_in.role_ids is not None:
+                        await user_repository.assign_roles(user, user_in.role_ids)
 
-                if should_invalidate_sessions:
-                    await user_repository.invalidate_sessions(user_in.id)
+                    if should_invalidate_sessions:
+                        await user_repository.invalidate_sessions(user_in.id)
         except IntegrityError as exc:
             raise ValidationError("用户名或邮箱已被其他用户使用") from exc
 
@@ -229,25 +274,37 @@ class UserAdminService:
 
         await admin_permission_service.ensure_can_manage_user(actor=actor, target=user_to_delete, action="删除")
 
-        async with managed_transaction():
-            if user_to_delete.is_superuser:
-                active_superusers = await user_repository.count_active_superusers()
-                if user_to_delete.is_active and active_superusers <= 1:
-                    raise ValidationError("不能删除最后一个活跃的超级管理员账户")
-                if await user_repository.count_superusers() <= 1:
-                    raise ValidationError("不能删除最后一个超级管理员账户")
-            await user_repository.remove(user_id)
+        async with (_get_superuser_mutation_lock() if user_to_delete.is_superuser else nullcontext()):
+            async with managed_transaction():
+                if user_to_delete.is_superuser:
+                    if _supports_row_for_update():
+                        locked_superusers = await (
+                            User.filter(is_superuser=True)
+                            .select_for_update()
+                            .values("id", "is_active")
+                        )
+                        active_superusers = sum(1 for row in locked_superusers if row.get("is_active"))
+                        total_superusers = len(locked_superusers)
+                    else:
+                        active_superusers = await user_repository.count_active_superusers()
+                        total_superusers = await user_repository.count_superusers()
+                    if user_to_delete.is_active and active_superusers <= 1:
+                        raise ValidationError("不能删除最后一个活跃的超级管理员账户")
+                    if total_superusers <= 1:
+                        raise ValidationError("不能删除最后一个超级管理员账户")
+                await user_repository.remove(user_id)
 
         await invalidate_user_cache(user_id)
 
     async def reset_user_password(self, payload: ResetPasswordRequest, *, actor: User) -> None:
+        if actor.id == payload.user_id:
+            raise ValidationError("不能通过用户管理重置当前登录账户密码，请前往个人中心验证原密码后修改")
         user_obj = await user_repository.get(payload.user_id)
         if not user_obj:
             raise RecordNotFoundError("用户不存在")
-        if user_obj.is_superuser and actor.id != payload.user_id:
-            raise ValidationError("不允许重置其他超级管理员密码")
-        if actor.id != payload.user_id:
-            await admin_permission_service.ensure_can_manage_user(actor=actor, target=user_obj, action="重置密码")
+        if user_obj.is_superuser:
+            raise ValidationError("不允许重置超级管理员密码")
+        await admin_permission_service.ensure_can_manage_user(actor=actor, target=user_obj, action="重置密码")
         if user_obj.password and await asyncio.to_thread(verify_password, payload.new_password, user_obj.password):
             raise ValidationError("新密码不能与当前密码相同")
 

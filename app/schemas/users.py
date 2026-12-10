@@ -41,10 +41,10 @@ class UserCreate(BaseModel):
     username: str = Field(..., min_length=1, max_length=20, description="用户名")
     nickname: Optional[str] = Field(None, max_length=30, description="昵称")
     phone: Optional[str] = Field(None, max_length=20, description="手机号")
-    password: str = Field(..., min_length=1, description="密码")
+    password: str = Field(..., min_length=1, max_length=128, description="密码")
     is_active: bool = True
     is_superuser: bool = False
-    role_ids: Optional[List[int]] = Field(default_factory=list)
+    role_ids: Optional[List[int]] = Field(default_factory=list, max_length=100)
 
     @field_validator("username")
     @classmethod
@@ -79,10 +79,10 @@ class UserUpdate(BaseModel):
     email: Optional[EmailStr] = Field(None, description="邮箱")
     nickname: Optional[str] = Field(None, max_length=30, description="昵称")
     phone: Optional[str] = Field(None, max_length=20, description="手机号")
-    password: Optional[str] = Field(None, description="密码")
+    password: Optional[str] = Field(None, max_length=128, description="密码")
     is_active: Optional[bool] = Field(None, description="是否激活")
     is_superuser: Optional[bool] = Field(None, description="是否是超级管理员")
-    role_ids: Optional[List[int]] = Field(None, description="角色ids")
+    role_ids: Optional[List[int]] = Field(None, max_length=100, description="角色ids")
 
     @field_validator("username")
     @classmethod
@@ -121,13 +121,13 @@ class TokenPayload(BaseModel):
 
 
 class UpdatePassword(BaseModel):
-    old_password: str = Field(description="旧密码")
-    new_password: str = Field(description="新密码")
+    old_password: str = Field(..., max_length=128, description="旧密码")
+    new_password: str = Field(..., max_length=128, description="新密码")
 
 
 class ResetPasswordRequest(BaseModel):
     user_id: int = Field(description="用户ID")
-    new_password: str = Field(description="新密码")
+    new_password: str = Field(..., max_length=128, description="新密码")
 
 
 class ProfileUpdate(BaseModel):
@@ -146,7 +146,7 @@ class ProfileUpdate(BaseModel):
         cleaned = value.strip()
         if not cleaned:
             return ""
-        if _UNSAFE_AVATAR_URL_CHARS.search(cleaned):
+        if _UNSAFE_AVATAR_URL_CHARS.search(cleaned) or cleaned.startswith("//"):
             raise ValueError("头像地址包含非法字符")
         lowered = cleaned.lower()
         if lowered.startswith(("/static/", "https://", "http://")):

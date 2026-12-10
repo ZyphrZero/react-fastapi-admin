@@ -110,6 +110,9 @@ export const sanitizeImageUrl = (src) => {
   if (!trimmed || UNSAFE_CSS_URL_CHARS.test(trimmed)) {
     return ''
   }
+  if (trimmed.startsWith('//')) {
+    return ''
+  }
   if (/^(?:https?:\/\/|blob:|\/)/i.test(trimmed)) {
     return trimmed
   }

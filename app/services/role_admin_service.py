@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+from weakref import WeakKeyDictionary
+
 from tortoise import Tortoise
 from tortoise.exceptions import IntegrityError
 from tortoise.expressions import Q
@@ -11,6 +14,7 @@ from app.core.navigation import (
     normalize_menu_paths,
 )
 from app.core.transactions import managed_transaction
+from app.core.user_cache import invalidate_users_cache
 from app.models import User
 from app.repositories import api_repository, role_repository
 from app.schemas.roles import RoleCreate, RoleUpdate
@@ -18,6 +22,17 @@ from app.services.admin_permission_service import admin_permission_service
 
 
 BUILTIN_ROLE_NAMES = {"管理员", "普通用户"}
+
+_role_mutation_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+
+
+def _get_role_mutation_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _role_mutation_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _role_mutation_locks[loop] = lock
+    return lock
 
 
 class RoleAdminService:
@@ -134,40 +149,50 @@ class RoleAdminService:
             raise ValidationError("该角色名称已存在") from exc
 
     async def update_role(self, role_in: RoleUpdate, *, actor: User) -> None:
-        current_role = await role_repository.get_or_raise(role_in.id, "角色不存在")
-        current_name = getattr(current_role, "name", "")
-        is_builtin = current_name in BUILTIN_ROLE_NAMES
-        if is_builtin:
-            if not actor.is_superuser:
-                raise AuthorizationError("只有超级管理员可以修改内置系统角色")
-            if role_in.name is not None and role_in.name != current_name:
-                raise ValidationError("内置系统角色禁止重命名")
+        permissions_changed = False
+        async with _get_role_mutation_lock():
+            current_role = await role_repository.get_or_raise(role_in.id, "角色不存在")
+            current_name = getattr(current_role, "name", "")
+            is_builtin = current_name in BUILTIN_ROLE_NAMES
+            if is_builtin:
+                if not actor.is_superuser:
+                    raise AuthorizationError("只有超级管理员可以修改内置系统角色")
+                if role_in.name is not None and role_in.name != current_name:
+                    raise ValidationError("内置系统角色禁止重命名")
 
-        if role_in.name and await role_repository.exists_by_name(role_in.name, exclude_id=role_in.id):
-            raise ValidationError("该角色名称已存在")
+            if role_in.name and await role_repository.exists_by_name(role_in.name, exclude_id=role_in.id):
+                raise ValidationError("该角色名称已存在")
 
-        update_data = role_in.model_dump(exclude_unset=True, exclude={"id"})
-        if "menu_paths" in update_data or "api_ids" in update_data:
-            menu_paths, api_ids = await self._normalize_role_permissions(
-                menu_paths=update_data.get("menu_paths", current_role.menu_paths),
-                api_ids=update_data.get("api_ids", current_role.api_ids),
+            update_data = role_in.model_dump(exclude_unset=True, exclude={"id"})
+            if "menu_paths" in update_data or "api_ids" in update_data:
+                permissions_changed = True
+                menu_paths, api_ids = await self._normalize_role_permissions(
+                    menu_paths=update_data.get("menu_paths", current_role.menu_paths),
+                    api_ids=update_data.get("api_ids", current_role.api_ids),
+                )
+                await admin_permission_service.ensure_can_update_role(
+                    actor=actor,
+                    current_role=current_role,
+                    next_menu_paths=menu_paths,
+                    next_api_ids=api_ids,
+                )
+                update_data["menu_paths"] = menu_paths
+                update_data["api_ids"] = api_ids
+            else:
+                await admin_permission_service.ensure_can_manage_role(actor=actor, role=current_role, action="修改")
+
+            try:
+                async with managed_transaction():
+                    await role_repository.update(role_in.id, update_data)
+            except IntegrityError as exc:
+                raise ValidationError("该角色名称已存在") from exc
+
+        if permissions_changed and getattr(Tortoise, "_inited", False):
+            affected_user_ids = list(
+                await User.filter(roles__id=role_in.id).distinct().values_list("id", flat=True)
             )
-            await admin_permission_service.ensure_can_update_role(
-                actor=actor,
-                current_role=current_role,
-                next_menu_paths=menu_paths,
-                next_api_ids=api_ids,
-            )
-            update_data["menu_paths"] = menu_paths
-            update_data["api_ids"] = api_ids
-        else:
-            await admin_permission_service.ensure_can_manage_role(actor=actor, role=current_role, action="修改")
-
-        try:
-            async with managed_transaction():
-                await role_repository.update(role_in.id, update_data)
-        except IntegrityError as exc:
-            raise ValidationError("该角色名称已存在") from exc
+            if affected_user_ids:
+                await invalidate_users_cache(affected_user_ids)
 
     async def delete_role(self, role_id: int, *, actor: User) -> None:
         role = await role_repository.get_or_raise(role_id, "角色不存在")

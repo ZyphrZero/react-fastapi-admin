@@ -1,9 +1,59 @@
+import re
 import secrets
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import quote_plus
 
 from pydantic import Field, PrivateAttr, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_SAFE_LOG_DIR_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_FORBIDDEN_LOGS_ROOT_TOP_DIRS = frozenset(
+    {
+        "storage",
+        "web",
+        "exports",
+        "migrations",
+        "deploy",
+        "docs",
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+    }
+)
+_ALLOWED_DB_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca", "verify-full"})
+
+
+def validate_logs_root_dir(base_dir: Path, raw_logs_root: str) -> str:
+    """Validate that LOGS_ROOT is a safe project-relative directory outside public/system trees."""
+    cleaned = (raw_logs_root or "").strip()
+    if not cleaned:
+        raise ValueError("日志目录不能为空")
+    if "\\" in cleaned or ":" in cleaned or cleaned.startswith("/"):
+        raise ValueError("日志目录仅允许相对路径且不能包含反斜杠、盘符或前导斜杠")
+
+    normalized = cleaned.strip("/")
+    if not normalized:
+        raise ValueError("日志目录不能指向项目根目录")
+
+    parts = [part for part in normalized.split("/") if part]
+    if not parts or any(part in {".", ".."} or not _SAFE_LOG_DIR_SEGMENT_RE.match(part) for part in parts):
+        raise ValueError("日志目录包含非法路径片段")
+
+    first = parts[0].lower()
+    if first in _FORBIDDEN_LOGS_ROOT_TOP_DIRS:
+        raise ValueError(f"日志目录不允许指向受保护或公开目录: {parts[0]}")
+    if first == "app" and (len(parts) < 2 or parts[1].lower() != "logs"):
+        raise ValueError("app/ 下的日志目录仅允许位于 app/logs 内")
+
+    safe_rel = "/".join(parts)
+    resolved_base = base_dir.resolve()
+    resolved_target = (resolved_base / safe_rel).resolve()
+    if resolved_target == resolved_base or not resolved_target.is_relative_to(resolved_base):
+        raise ValueError("日志目录超出项目根目录范围")
+
+    return safe_rel
 
 
 def get_root_path() -> Path:
@@ -11,15 +61,16 @@ def get_root_path() -> Path:
     return Path(__file__).parent.parent.parent.resolve()
 
 
-def ensure_path(path: str, create_parent: bool = True) -> Path:
+def ensure_path(path: str, create_parent: bool = True, base_dir: Optional[Path] = None) -> Path:
     """
     Build a project-relative path with cross-platform pathlib handling.
 
     Args:
         path: Relative path.
         create_parent: Whether to create the parent directory. Defaults to True.
+        base_dir: Optional project root override (defaults to `get_root_path()`).
     """
-    root = get_root_path()
+    root = (base_dir or get_root_path()).resolve()
     full_path = root / path
     if create_parent:
         full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +145,7 @@ class Settings(BaseSettings):
     REGISTRATION_ENABLED: bool = Field(default=False, description="是否开放用户自主注册")
 
     # Password policy settings.
-    PASSWORD_MIN_LENGTH: int = Field(default=8, description="密码最小长度")
+    PASSWORD_MIN_LENGTH: int = Field(default=8, ge=6, le=72, description="密码最小长度")
     PASSWORD_REQUIRE_UPPERCASE: bool = Field(default=True, description="是否要求包含大写字母")
     PASSWORD_REQUIRE_LOWERCASE: bool = Field(default=True, description="是否要求包含小写字母")
     PASSWORD_REQUIRE_DIGITS: bool = Field(default=True, description="是否要求包含数字")
@@ -118,6 +169,7 @@ class Settings(BaseSettings):
     DB_DATABASE: str = Field(default="fastapi_admin", description="数据库名称")
     DB_DATABASE_SCHEMA: str = Field(default="public", description="数据库模式名")
     DB_CHARSET: str = Field(default="utf8mb4", description="数据库字符集")
+    DB_SSLMODE: str = Field(default="disable", description="数据库 TLS 模式")
 
     # Redis settings (disabled by default; install optional extra `redis` when enabling).
     REDIS_ENABLED: bool = Field(default=False, description="是否启用 Redis")
@@ -125,6 +177,7 @@ class Settings(BaseSettings):
     REDIS_PORT: int = Field(default=6379, description="Redis 端口")
     REDIS_DB: int = Field(default=0, description="Redis 数据库索引")
     REDIS_PASSWORD: str = Field(default="", description="Redis 密码")
+    REDIS_SSL: bool = Field(default=False, description="Redis 是否启用 SSL/TLS")
     REDIS_PREFIX: str = Field(default="rbac:", description="Redis 键前缀")
     AUTH_USER_CACHE_TTL: int = Field(default=600, description="认证用户缓存 TTL（秒），REDIS_ENABLED 时生效")
 
@@ -147,7 +200,7 @@ class Settings(BaseSettings):
     MINIO_SECURE: bool = Field(default=False, description="MinIO 是否使用 HTTPS")
     MINIO_URL_EXPIRES: int = Field(default=300, description="预签名 URL 有效期（秒）")
     MINIO_CONNECTION_TIMEOUT: float = Field(default=5.0, description="MinIO 客户端连接超时（秒）")
-    TMP_RETAIN_HOURS: int = Field(default=48, description="临时对象保留期（小时），超期由回收任务删除")
+    TMP_RETAIN_HOURS: int = Field(default=48, ge=1, le=87600, description="临时对象保留期（小时），超期由回收任务删除")
 
     @field_validator(
         "APP_ENV",
@@ -225,6 +278,8 @@ class Settings(BaseSettings):
         if self.TRUST_PROXY_HEADERS and not self.trusted_proxy_ips:
             raise ValueError("启用 TRUST_PROXY_HEADERS 时必须显式配置 TRUSTED_PROXY_IPS")
 
+        self.LOGS_ROOT = validate_logs_root_dir(self.BASE_DIR, self.LOGS_ROOT)
+
         return self
 
     @model_validator(mode="after")
@@ -235,19 +290,23 @@ class Settings(BaseSettings):
             raise ValueError(f"DB_CONNECTION 仅支持 sqlite、mysql 或 postgres（当前: {self.DB_CONNECTION}）")
         if self.DB_CONNECTION == "mysql" and self.DB_CHARSET != "utf8mb4":
             raise ValueError(f"DB_CONNECTION=mysql 时 DB_CHARSET 必须为 utf8mb4（当前: {self.DB_CHARSET}）")
+        normalized_sslmode = (self.DB_SSLMODE or "disable").strip().lower()
+        if normalized_sslmode not in _ALLOWED_DB_SSLMODES:
+            raise ValueError(f"DB_SSLMODE 仅支持: {', '.join(sorted(_ALLOWED_DB_SSLMODES))}")
+        self.DB_SSLMODE = normalized_sslmode
         return self
 
     @computed_field
     @property
     def logs_path(self) -> Path:
         """Return the log directory path."""
-        return ensure_path(self.LOGS_ROOT)
+        return ensure_path(self.LOGS_ROOT, base_dir=self.BASE_DIR)
 
     @computed_field
     @property
     def storage_root_path(self) -> Path:
         """Return the static storage root path without creating it automatically."""
-        return ensure_path("storage", create_parent=False)
+        return ensure_path("storage", create_parent=False, base_dir=self.BASE_DIR)
 
     @computed_field
     @property
@@ -355,28 +414,34 @@ class Settings(BaseSettings):
                 "credentials": {"file_path": str(self.BASE_DIR / self.DB_FILE)},
             }
         elif self.DB_CONNECTION == "mysql":
+            mysql_credentials: dict = {
+                "host": self.DB_HOST,
+                "port": self.DB_PORT,
+                "user": self.DB_USERNAME,
+                "password": self.DB_PASSWORD,
+                "database": self.DB_DATABASE,
+                "charset": self.DB_CHARSET,
+            }
+            if self.DB_SSLMODE not in {"disable", "allow"}:
+                mysql_credentials["ssl"] = True
             connections["mysql"] = {
                 "engine": "tortoise.backends.mysql",
-                "credentials": {
-                    "host": self.DB_HOST,
-                    "port": self.DB_PORT,
-                    "user": self.DB_USERNAME,
-                    "password": self.DB_PASSWORD,
-                    "database": self.DB_DATABASE,
-                    "charset": self.DB_CHARSET,
-                },
+                "credentials": mysql_credentials,
             }
         elif self.DB_CONNECTION == "postgres":
+            pg_credentials: dict = {
+                "host": self.DB_HOST,
+                "port": self.DB_PORT,
+                "user": self.DB_USERNAME,
+                "password": self.DB_PASSWORD,
+                "database": self.DB_DATABASE,
+                "schema": self.DB_DATABASE_SCHEMA if self.DB_DATABASE_SCHEMA else "public",
+            }
+            if self.DB_SSLMODE != "disable":
+                pg_credentials["ssl"] = self.DB_SSLMODE
             connections["postgres"] = {
                 "engine": "tortoise.backends.asyncpg",
-                "credentials": {
-                    "host": self.DB_HOST,
-                    "port": self.DB_PORT,
-                    "user": self.DB_USERNAME,
-                    "password": self.DB_PASSWORD,
-                    "database": self.DB_DATABASE,
-                    "schema": self.DB_DATABASE_SCHEMA if self.DB_DATABASE_SCHEMA else "public",
-                },
+                "credentials": pg_credentials,
             }
 
         return {
@@ -417,6 +482,7 @@ class Settings(BaseSettings):
             "port": self.REDIS_PORT,
             "db": self.REDIS_DB,
             "password": self.REDIS_PASSWORD,
+            "ssl": self.REDIS_SSL,
             "prefix": self.REDIS_PREFIX,
         }
 
@@ -425,11 +491,13 @@ class Settings(BaseSettings):
         if self.DB_CONNECTION == "sqlite":
             return f"sqlite:///{self.BASE_DIR / self.DB_FILE}"
         elif self.DB_CONNECTION == "mysql":
-            return f"mysql://{self.DB_USERNAME}:{self.DB_PASSWORD}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_DATABASE}"
+            encoded_user = quote_plus(self.DB_USERNAME)
+            encoded_pass = quote_plus(self.DB_PASSWORD)
+            return f"mysql://{encoded_user}:{encoded_pass}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_DATABASE}"
         elif self.DB_CONNECTION == "postgres":
-            return (
-                f"postgresql://{self.DB_USERNAME}:{self.DB_PASSWORD}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_DATABASE}"
-            )
+            encoded_user = quote_plus(self.DB_USERNAME)
+            encoded_pass = quote_plus(self.DB_PASSWORD)
+            return f"postgresql://{encoded_user}:{encoded_pass}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_DATABASE}"
         else:
             raise ValueError(f"不支持的数据库类型: {self.DB_CONNECTION}")
 

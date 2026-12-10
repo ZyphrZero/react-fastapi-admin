@@ -12,10 +12,10 @@ router = APIRouter()
 async def list_user(
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(10, ge=1, le=200, description="每页数量"),
-    username: str = Query("", description="用户名称，用于搜索"),
-    nickname: str = Query("", description="昵称，用于搜索"),
-    email: str = Query("", description="邮箱地址"),
-    keyword: str = Query("", description="综合关键词（ID/用户名/昵称/邮箱/手机号）"),
+    username: str = Query("", max_length=128, description="用户名称，用于搜索"),
+    nickname: str = Query("", max_length=128, description="昵称，用于搜索"),
+    email: str = Query("", max_length=128, description="邮箱地址"),
+    keyword: str = Query("", max_length=128, description="综合关键词（ID/用户名/昵称/邮箱/手机号）"),
     is_active: bool | None = Query(None, description="账户启用状态"),
     is_superuser: bool | None = Query(None, description="是否超级管理员"),
     role_id: int | None = Query(None, ge=1, description="按角色ID筛选"),
@@ -35,7 +35,7 @@ async def list_user(
 
 
 @router.get("/get", summary="查看用户")
-async def get_user(user_id: int = Query(..., description="用户ID")):
+async def get_user(user_id: int = Query(..., ge=1, description="用户ID")):
     return Success(data=await user_admin_service.get_user_detail(user_id))
 
 
@@ -52,7 +52,7 @@ async def update_user(user_in: UserUpdate, current_user: CurrentUser):
 
 
 @router.delete("/delete", summary="删除用户")
-async def delete_user(current_user: CurrentUser, user_id: int = Query(..., description="用户ID")):
+async def delete_user(current_user: CurrentUser, user_id: int = Query(..., ge=1, description="用户ID")):
     await user_admin_service.delete_user(user_id=user_id, actor=current_user)
     return Success(msg="删除成功")
 

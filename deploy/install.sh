@@ -46,7 +46,7 @@ upsert_env() {
 
 read_env() {
   local key="$1"
-  grep -E "^${key}=" "${ENV_FILE}" | head -n 1 | cut -d'=' -f2-
+  grep -E "^${key}=" "${ENV_FILE}" | head -n 1 | cut -d'=' -f2- || true
 }
 
 docker_compose() {
@@ -72,6 +72,7 @@ prepare_env() {
     cp "${ENV_TEMPLATE}" "${ENV_FILE}"
     echo "Created ${ENV_FILE}"
   fi
+  chmod 600 "${ENV_FILE}"
 
   if [ "$(read_env SECRET_KEY)" = "replace_with_a_secure_random_64_char_secret_key" ]; then
     upsert_env SECRET_KEY "$(random_hex 32)"
@@ -88,6 +89,7 @@ prepare_env() {
     admin_password="Admin@$(random_hex 6)"
     upsert_env INITIAL_ADMIN_PASSWORD "${admin_password}"
   fi
+  chmod 600 "${ENV_FILE}"
 }
 
 print_summary() {

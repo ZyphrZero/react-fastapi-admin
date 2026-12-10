@@ -60,7 +60,7 @@ import {
   getMethodBadgeClass,
   HTTP_METHODS,
 } from '@/utils/httpMeta'
-import { getAccessToken, getStoredUserInfo } from '@/utils/session'
+import { getStoredUserInfo } from '@/utils/session'
 
 import AuditLogDetailDialog from './components/AuditLogDetailDialog'
 
@@ -1551,7 +1551,7 @@ const AuditLog = () => {
         onSelectRelatedLog={openDetail}
         onApplyQuickFilter={handleApplyDrawerPivotFilter}
         onCopyText={(val, label) => void handleCopyText(val, label)}
-        accessToken={getAccessToken()}
+        accessToken={false}
       />
 
       <Dialog open={clearModalVisible} onOpenChange={setClearModalVisible}>

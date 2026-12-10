@@ -8,7 +8,6 @@ import re
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import uuid
 from typing import Optional
@@ -19,6 +18,7 @@ import orjson
 try:
     from taskiq import TaskiqEvents, TaskiqMiddleware, TaskiqScheduler, TaskiqState
     from taskiq.schedule_sources import LabelScheduleSource
+    from taskiq.serializers import JSONSerializer
     from taskiq_redis import ListQueueBroker, RedisAsyncResultBackend
 except ImportError as exc:
     raise RuntimeError(
@@ -61,16 +61,18 @@ def get_redis_url(db_number: Optional[int] = None) -> str:
     redis_port = settings.REDIS_PORT
     redis_password = settings.REDIS_PASSWORD
     redis_db = settings.REDIS_DB if db_number is None else db_number
+    scheme = "rediss" if settings.REDIS_SSL else "redis"
 
     if redis_password:
         encoded_password = quote(redis_password, safe="")
-        return f"redis://:{encoded_password}@{redis_host}:{redis_port}/{redis_db}"
-    return f"redis://{redis_host}:{redis_port}/{redis_db}"
+        return f"{scheme}://:{encoded_password}@{redis_host}:{redis_port}/{redis_db}"
+    return f"{scheme}://{redis_host}:{redis_port}/{redis_db}"
 
 
 result_backend = RedisAsyncResultBackend(
     redis_url=get_redis_url(settings.taskiq_result_db),
     result_ex_time=3600,
+    serializer=JSONSerializer(),
 )
 
 broker = (
@@ -127,8 +129,21 @@ _scheduler_process = None
 _scheduler_lock_acquired = False
 
 _project_slug = re.sub(r"[^a-z0-9._-]+", "-", settings.PROJECT_NAME.lower().replace(" ", "-")).strip("-") or "app"
-_scheduler_lock_path = os.path.join(tempfile.gettempdir(), f"{_project_slug}_taskiq_scheduler.lock")
-_worker_lock_path = os.path.join(tempfile.gettempdir(), f"{_project_slug}_taskiq_worker.lock")
+_runtime_lock_dir = str(settings.BASE_DIR / ".runtime")
+_scheduler_lock_path = os.path.join(_runtime_lock_dir, f"{_project_slug}_taskiq_scheduler.lock")
+_worker_lock_path = os.path.join(_runtime_lock_dir, f"{_project_slug}_taskiq_worker.lock")
+
+
+def _ensure_lock_dir(lock_path: str) -> None:
+    parent = os.path.dirname(lock_path)
+    if not parent:
+        return
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    if sys.platform != "win32":
+        try:
+            os.chmod(parent, 0o700)
+        except OSError:
+            pass
 
 
 def _is_process_alive(pid: int) -> bool:
@@ -154,6 +169,8 @@ def _is_process_alive(pid: int) -> bool:
 
 def _read_lock_owner(lock_path: str) -> dict:
     """Read lock owner metadata while staying compatible with pid-only lock files."""
+    if os.path.islink(lock_path):
+        return {"pid": 0, "hostname": ""}
     try:
         with open(lock_path, "r", encoding="utf-8") as lock_file:
             raw_owner = lock_file.read().strip()
@@ -189,9 +206,11 @@ def _is_scheduler_lock_owner_alive(owner: dict) -> bool:
 
 def _try_acquire_host_lock(lock_path: str, label: str) -> bool:
     """Acquire a project-scoped host lock safely without unlinking another worker's live lock."""
+    _ensure_lock_dir(lock_path)
+    open_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
     for _ in range(5):
         try:
-            lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            lock_fd = os.open(lock_path, open_flags, 0o600)
             with os.fdopen(lock_fd, "w", encoding="utf-8") as lock_file:
                 lock_file.write(orjson.dumps({"pid": os.getpid(), "hostname": socket.gethostname()}).decode("utf-8"))
             return True

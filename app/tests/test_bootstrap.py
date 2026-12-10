@@ -15,11 +15,14 @@ from app.utils.password import (
 
 
 class BootstrapPasswordGenerationTestCase(unittest.TestCase):
-    def test_generate_bootstrap_admin_password_uses_digits_and_symbols_only(self) -> None:
+    def test_generate_bootstrap_admin_password_includes_all_required_character_classes(self) -> None:
         password = generate_bootstrap_admin_password()
 
         self.assertEqual(len(password), BOOTSTRAP_ADMIN_PASSWORD_LENGTH)
+        self.assertGreaterEqual(len(password), 16)
         self.assertTrue(all(char in BOOTSTRAP_ADMIN_PASSWORD_CHARACTERS for char in password))
+        self.assertTrue(any(char in string.ascii_uppercase for char in password))
+        self.assertTrue(any(char in string.ascii_lowercase for char in password))
         self.assertTrue(any(char in string.digits for char in password))
         self.assertTrue(any(char in BOOTSTRAP_ADMIN_PASSWORD_SYMBOLS for char in password))
 

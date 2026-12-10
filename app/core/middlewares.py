@@ -14,12 +14,26 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.ctx import CTX_REQUEST_ID, CTX_USER_ID, CTX_USER_NAME
 from app.core.dependency import AuthControl
-from app.core.exceptions import global_exception_handler
+from app.core.exceptions import RateLimitError, RequestEntityTooLargeError, global_exception_handler
 from app.models.admin import AuditLog
 from app.repositories.api_repository import ApiRepository
 from app.schemas.base import ApiResponse
 
 from .bgtask import BgTasks
+
+SPA_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https: http:; font-src 'self' data:; "
+    "connect-src 'self' blob: data:; media-src 'self' blob: data: https: http:; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+)
+API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'"
+
+MAX_JSON_REQUEST_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB
+MAX_AUTH_REQUEST_BODY_BYTES = 64 * 1024  # 64 KiB for login/register JSON payloads
+MAX_SINGLE_MULTIPART_BODY_BYTES = 12 * 1024 * 1024  # 12 MiB for single-file multipart uploads
+MAX_MULTI_MULTIPART_BODY_BYTES = 105 * 1024 * 1024  # 105 MiB for multi-file multipart uploads
+_AUTH_BODY_LIMIT_PATHS = frozenset({"/api/v1/base/access_token", "/api/v1/base/register"})
 
 
 class SimpleBaseMiddleware:
@@ -57,7 +71,7 @@ class BackGroundTaskMiddleware(SimpleBaseMiddleware):
 
 
 class SecurityHeadersMiddleware:
-    """Pure ASGI middleware attaching baseline HTTP security headers to all responses."""
+    """Pure ASGI middleware attaching baseline HTTP security headers and API CSP to responses."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -67,15 +81,125 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = (scope.get("path") or "").lower()
+        is_api_or_health = (
+            path == "/api" or path.startswith("/api/") or path == "/health" or path.startswith("/health/")
+        )
+
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers.setdefault("X-Content-Type-Options", "nosniff")
                 headers.setdefault("X-Frame-Options", "DENY")
                 headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+                if is_api_or_health:
+                    headers.setdefault("Content-Security-Policy", API_CONTENT_SECURITY_POLICY)
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
+
+
+class RequestBodyLimitMiddleware:
+    """Pure ASGI middleware enforcing hard request body caps (Content-Length and streamed chunks)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    @staticmethod
+    def _resolve_limit(path: str, content_type: str) -> int:
+        normalized_path = (path or "").rstrip("/").lower()
+        lowered_ct = (content_type or "").lower()
+        if "multipart/form-data" in lowered_ct:
+            if normalized_path == "/api/v1/upload/files":
+                return MAX_MULTI_MULTIPART_BODY_BYTES
+            return MAX_SINGLE_MULTIPART_BODY_BYTES
+        if normalized_path in _AUTH_BODY_LIMIT_PATHS:
+            return MAX_AUTH_REQUEST_BODY_BYTES
+        return MAX_JSON_REQUEST_BODY_BYTES
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path") or ""
+        content_type = ""
+        content_length_raw = ""
+        for header_name, header_value in scope.get("headers") or ():
+            lowered_name = header_name.lower()
+            if lowered_name == b"content-type":
+                content_type = header_value.decode("latin-1")
+            elif lowered_name == b"content-length":
+                content_length_raw = header_value.decode("latin-1").strip()
+
+        limit = self._resolve_limit(path, content_type)
+        if content_length_raw:
+            try:
+                declared_length = int(content_length_raw)
+            except ValueError:
+                response = ApiResponse.fail(msg="无效的 Content-Length 请求头", code=400)
+                await response(scope, receive, send)
+                return
+            if declared_length < 0:
+                response = ApiResponse.fail(msg="无效的 Content-Length 请求头", code=400)
+                await response(scope, receive, send)
+                return
+            if declared_length > limit:
+                response = ApiResponse.fail(msg="请求体大小超出限制", code=413)
+                await response(scope, receive, send)
+                return
+
+        received_bytes = 0
+        response_started = False
+
+        async def limited_receive() -> Message:
+            nonlocal received_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                chunk = message.get("body") or b""
+                if chunk:
+                    received_bytes += len(chunk)
+                    if received_bytes > limit:
+                        raise RequestEntityTooLargeError()
+            return message
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, send_wrapper)
+        except RequestEntityTooLargeError as exc:
+            if response_started:
+                raise
+            response = ApiResponse.fail(msg=exc.detail or "请求体大小超出限制", code=413)
+            await response(scope, receive, send)
+
+
+class ApiIpPreRateLimitMiddleware:
+    """Pure ASGI pre-audit IP rate-limit guard for /api/* to protect against unauthenticated probe floods."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path") or ""
+        if path == "/api" or path.startswith("/api/"):
+            client_ip = AuthControl.get_client_ip(Request(scope))
+            try:
+                await AuthControl.enforce_ip_pre_rate_limit(client_ip)
+            except RateLimitError as exc:
+                response = ApiResponse.fail(msg=exc.detail or "请求过于频繁，请稍后再试", code=429)
+                await response(scope, receive, send)
+                return
+
+        await self.app(scope, receive, send)
 
 
 class IpWhitelistMiddleware:
@@ -405,12 +529,23 @@ class HttpAuditLogMiddleware:
                 pass
 
         try:
-            body_bytes = await request.body()
+            chunks: list[bytes] = []
+            total = 0
+            truncated = False
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > self.max_request_capture_size:
+                    truncated = True
+                    chunks.clear()
+                    break
+                chunks.append(chunk)
             return self._parse_captured_request_body(
-                body_bytes,
+                b"".join(chunks),
                 content_type=content_type,
                 path=request.url.path,
-                truncated=len(body_bytes) > self.max_request_capture_size,
+                truncated=truncated,
             )
         except Exception as exc:
             return {"parse_error": str(exc)[:200]}
@@ -894,6 +1029,12 @@ class HttpAuditLogMiddleware:
         data["response_headers"] = self.extract_response_headers(response_stub)
         data["response_code"] = response_code
         data["error_msg"] = error_msg
+
+        # Avoid storing large attacker-supplied payloads from unauthenticated 404 probe scans.
+        if response_status == 404 and data.get("user_id", 0) == 0:
+            data["query_params"] = None
+            data["request_body"] = None
+            data["response_body"] = None
 
         await BgTasks.add_task(AuditLog.create, **data)
 

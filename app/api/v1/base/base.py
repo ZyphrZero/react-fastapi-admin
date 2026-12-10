@@ -1,3 +1,4 @@
+import hashlib
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Cookie, File, Request, Response, UploadFile
@@ -54,26 +55,46 @@ def _extract_origin_from_headers(request: Request) -> str:
 
 
 def verify_refresh_request_origin(request: Request) -> None:
-    """Reject cross-origin cookie-only refresh requests from untrusted origins (CSRF defense)."""
+    """Reject cross-origin or headerless cookie-only refresh requests (CSRF defense)."""
+    if (request.headers.get("x-requested-with") or "").strip().lower() != "xmlhttprequest":
+        raise AuthorizationError("刷新令牌请求缺少安全校验头")
+
+    if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+        raise AuthorizationError("跨站刷新令牌请求被拒绝")
+
     request_origin = _extract_origin_from_headers(request)
     if not request_origin:
-        return
+        raise AuthorizationError("跨站刷新令牌请求被拒绝")
 
     parsed_origin = urlparse(request_origin)
-    origin_host = (parsed_origin.netloc or "").lower()
+    origin_scheme = (parsed_origin.scheme or "").strip().lower()
+    origin_host = (parsed_origin.netloc or "").strip().lower()
+    if origin_scheme not in {"http", "https"} or not origin_host:
+        raise AuthorizationError("跨站刷新令牌请求被拒绝")
+
+    allowed_origins = {origin.rstrip("/").lower() for origin in settings.CORS_ORIGINS if origin and origin != "*"}
+    if request_origin.lower() in allowed_origins:
+        return
+
+    direct_ip = request.client.host if request.client else ""
+    trusted_proxy = AuthControl.is_trusted_proxy_ip(direct_ip)
+
+    effective_scheme = (request.url.scheme or "http").strip().lower()
+    if trusted_proxy:
+        forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if forwarded_proto == "https":
+            effective_scheme = "https"
+    if effective_scheme == "https" and origin_scheme != "https":
+        raise AuthorizationError("跨站刷新令牌请求被拒绝")
 
     host_header = (request.headers.get("host") or "").strip().lower()
     if host_header and origin_host == host_header:
         return
 
-    if settings.TRUST_PROXY_HEADERS:
+    if trusted_proxy:
         forwarded_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
         if forwarded_host and origin_host == forwarded_host:
             return
-
-    allowed_origins = {origin.rstrip("/").lower() for origin in settings.CORS_ORIGINS if origin and origin != "*"}
-    if request_origin.lower() in allowed_origins:
-        return
 
     raise AuthorizationError("跨站刷新令牌请求被拒绝")
 
@@ -106,14 +127,21 @@ def attach_audit_user_from_token_payload(request: Request, payload: dict) -> Non
 @router.post("/access_token", summary="获取token")
 async def login_access_token(credentials: CredentialsSchema, request: Request):
     client_ip = AuthControl.get_client_ip(request)
-    await AuthControl.enforce_rate_limit(
+    normalized_username = credentials.username.strip().lower()
+    account_hash = hashlib.sha256(normalized_username.encode("utf-8")).hexdigest()[:32]
+    await AuthControl.enforce_auth_rate_limit(
         f"login_ip:{client_ip}",
         max_requests=settings.AUTH_RATE_LIMIT_MAX_REQUESTS,
         window_seconds=settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,
     )
-    await AuthControl.enforce_rate_limit(
-        f"login:{client_ip}:{credentials.username}",
+    await AuthControl.enforce_auth_rate_limit(
+        f"login:{client_ip}:{account_hash}",
         max_requests=settings.AUTH_RATE_LIMIT_MAX_REQUESTS,
+        window_seconds=settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    await AuthControl.enforce_auth_rate_limit(
+        f"login_acct:{account_hash}",
+        max_requests=settings.AUTH_RATE_LIMIT_MAX_REQUESTS * 3,
         window_seconds=settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,
     )
     payload = await auth_service.login(credentials)
@@ -126,7 +154,7 @@ async def login_access_token(credentials: CredentialsSchema, request: Request):
 @router.post("/register", summary="用户注册", openapi_extra={"skip_api_catalog": True})
 async def register_user(req_in: RegisterSchema, request: Request):
     client_ip = AuthControl.get_client_ip(request)
-    await AuthControl.enforce_rate_limit(
+    await AuthControl.enforce_auth_rate_limit(
         f"register:{client_ip}",
         max_requests=settings.AUTH_RATE_LIMIT_MAX_REQUESTS,
         window_seconds=settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,
@@ -145,7 +173,7 @@ async def refresh_token(
 ):
     verify_refresh_request_origin(raw_request)
     client_ip = AuthControl.get_client_ip(raw_request)
-    await AuthControl.enforce_rate_limit(
+    await AuthControl.enforce_auth_rate_limit(
         f"refresh:{client_ip}",
         max_requests=settings.AUTH_RATE_LIMIT_MAX_REQUESTS * 2,
         window_seconds=settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,

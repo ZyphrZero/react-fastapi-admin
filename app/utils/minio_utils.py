@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import timedelta
 import hashlib
 import io
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import re
 from typing import Any, Optional
+from weakref import WeakKeyDictionary
 
 from app.core.exceptions import CustomHTTPException
 from app.models.enums import StrEnum
@@ -18,6 +20,8 @@ from app.utils.log_control import logger
 
 OBJECT_KEY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9/._-]*\Z")
 STORAGE_HTTP_READ_TIMEOUT_SECONDS = 60.0
+MAX_SYNC_GET_OBJECT_BYTES = 64 * 1024 * 1024
+_MAX_IMMUTABLE_LOCKS = 1024
 
 
 def _import_minio_sdk():
@@ -191,6 +195,7 @@ class MinioClient:
         bucket_name: Optional[str] = None,
         content_type: Optional[str] = None,
     ) -> Optional[str]:
+        validate_object_key(object_name)
         bucket = bucket_name or self.bucket_name
         if not self.ensure_bucket(bucket):
             return None
@@ -221,6 +226,7 @@ class MinioClient:
         *,
         skip_ensure_bucket: bool = False,
     ) -> Optional[str]:
+        validate_object_key(object_name)
         bucket = bucket_name or self.bucket_name
         if not skip_ensure_bucket and not self.ensure_bucket(bucket):
             return None
@@ -249,6 +255,7 @@ class MinioClient:
         bucket_name: Optional[str] = None,
         expires: int = 3600,
     ) -> Optional[str]:
+        validate_object_key(object_name)
         bucket = bucket_name or self.bucket_name
         try:
             return self._client.presigned_get_object(
@@ -265,6 +272,7 @@ class MinioClient:
             raise
 
     def delete_object(self, object_name: str, bucket_name: Optional[str] = None) -> bool:
+        validate_object_key(object_name)
         bucket = bucket_name or self.bucket_name
         try:
             self._client.remove_object(bucket_name=bucket, object_name=object_name)
@@ -289,10 +297,19 @@ class MinioClient:
         return f"{scheme}://{self.endpoint}/{bucket}"
 
     def get_object(self, object_name: str, bucket_name: Optional[str] = None) -> bytes:
+        validate_object_key(object_name)
         bucket = bucket_name or self.bucket_name
         response = self._client.get_object(bucket_name=bucket, object_name=object_name)
         try:
-            data = response.read()
+            data = response.read(MAX_SYNC_GET_OBJECT_BYTES + 1)
+            if len(data) > MAX_SYNC_GET_OBJECT_BYTES:
+                raise StorageError(
+                    422,
+                    "对象过大，禁止全量读取，请使用 download_file",
+                    "STORAGE_OBJECT_TOO_LARGE",
+                    bucket=bucket,
+                    object_key=object_name,
+                )
         finally:
             response.close()
             response.release_conn()
@@ -305,17 +322,36 @@ class MinioClient:
         download_path: str,
         bucket_name: Optional[str] = None,
     ) -> tuple[bool, str]:
+        validate_object_key(object_name)
         bucket = bucket_name or self.bucket_name
         try:
-            os.makedirs(download_path, exist_ok=True)
-            local_file_path = os.path.join(download_path, os.path.basename(object_name))
+            base_dir = Path(download_path).resolve()
+            os.makedirs(base_dir, exist_ok=True)
+            filename = os.path.basename(object_name)
+            if not filename or filename in {".", ".."}:
+                raise StorageError(
+                    422,
+                    "无效的对象文件名",
+                    "STORAGE_OBJECT_KEY_INVALID",
+                    object_key=object_name,
+                )
+            candidate = base_dir / filename
+            if candidate.is_symlink() or not candidate.resolve().is_relative_to(base_dir):
+                raise StorageError(
+                    422,
+                    "目标下载路径超出允许范围",
+                    "STORAGE_OBJECT_KEY_INVALID",
+                    object_key=object_name,
+                )
+            local_file_path = str(candidate)
             self._client.fget_object(bucket_name=bucket, object_name=object_name, file_path=local_file_path)
             logger.info(f"MinIO 文件下载成功: bucket={bucket}, object={object_name}, local_path={local_file_path}")
             return True, local_file_path
+        except StorageError:
+            raise
         except Exception as exc:
-            error_msg = f"MinIO 文件下载失败: bucket={bucket}, object={object_name}, error={exc}"
-            logger.error(error_msg)
-            return False, error_msg
+            logger.error(f"MinIO 文件下载失败: bucket={bucket}, object={object_name}, error={exc}")
+            return False, "对象存储文件下载失败，请稍后重试"
 
 
 _minio_client_instance: Optional[MinioClient] = None
@@ -336,6 +372,28 @@ class AsyncMinioStorage:
 
     def __init__(self, client: Optional[Any] = None):
         self._sync = client
+        self._immutable_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+            WeakKeyDictionary()
+        )
+
+    def _get_immutable_lock(self, bucket_name: str, object_key: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        loop_locks = self._immutable_locks.get(loop)
+        if loop_locks is None:
+            loop_locks = {}
+            self._immutable_locks[loop] = loop_locks
+        lock_key = f"{bucket_name}/{object_key}"
+        lock = loop_locks.get(lock_key)
+        if lock is None:
+            if len(loop_locks) >= _MAX_IMMUTABLE_LOCKS:
+                for existing_key, existing_lock in list(loop_locks.items()):
+                    if not existing_lock.locked():
+                        loop_locks.pop(existing_key, None)
+                        if len(loop_locks) < _MAX_IMMUTABLE_LOCKS:
+                            break
+            lock = asyncio.Lock()
+            loop_locks[lock_key] = lock
+        return lock
 
     def _client_wrapper(self) -> Any:
         if self._sync is None:
@@ -350,14 +408,18 @@ class AsyncMinioStorage:
         code = getattr(exc, "code", "")
         if code in ("NoSuchKey", "NoSuchObject"):
             return StorageObjectNotFoundError(bucket, object_key)
-        return StorageUnavailableError(f"MinIO 操作失败: {getattr(exc, 'message', exc)}")
+        logger.warning(f"MinIO S3 操作失败: bucket={bucket}, object={object_key}, code={code}, err={exc}")
+        return StorageUnavailableError("对象存储服务暂时不可用，请稍后重试")
 
     @staticmethod
     def _raise_storage_error(exc: Exception, bucket: str, object_key: str) -> None:
         if _is_s3_error(exc):
             raise AsyncMinioStorage._translate_s3_error(exc, bucket, object_key) from exc
         if _is_network_error(exc):
-            raise StorageUnavailableError(f"MinIO 网络异常（{type(exc).__name__}）: {exc}") from exc
+            logger.warning(
+                f"MinIO 网络异常: bucket={bucket}, object={object_key}, err={type(exc).__name__}: {exc}"
+            )
+            raise StorageUnavailableError("对象存储服务暂时不可用，请稍后重试") from exc
         raise exc
 
     async def _assert_not_exists(self, bucket_name: str, object_key: str) -> None:
@@ -392,10 +454,12 @@ class AsyncMinioStorage:
                 ok = await asyncio.to_thread(sync_client.ensure_bucket, name)
             except Exception as exc:
                 if _is_network_error(exc):
-                    raise StorageUnavailableError(f"桶不可用: {name}（{type(exc).__name__}）") from exc
+                    logger.warning(f"MinIO 桶初始化网络异常: bucket={name}, err={type(exc).__name__}: {exc}")
+                    raise StorageUnavailableError("对象存储服务暂时不可用，请稍后重试") from exc
                 raise
             if not ok:
-                raise StorageUnavailableError(f"桶不可用: {name}")
+                logger.warning(f"MinIO 桶不可用: bucket={name}")
+                raise StorageUnavailableError("对象存储服务暂时不可用，请稍后重试")
 
     async def _ensure_bucket_if_needed(self, sync_client, bucket_name: str) -> None:
         bucket_ready = getattr(sync_client, "_bucket_ready", None)
@@ -405,10 +469,12 @@ class AsyncMinioStorage:
             ok = await asyncio.to_thread(sync_client.ensure_bucket, bucket_name)
         except Exception as exc:
             if _is_network_error(exc):
-                raise StorageUnavailableError(f"桶不可用: {bucket_name}（{type(exc).__name__}）") from exc
+                logger.warning(f"MinIO 桶检查网络异常: bucket={bucket_name}, err={type(exc).__name__}: {exc}")
+                raise StorageUnavailableError("对象存储服务暂时不可用，请稍后重试") from exc
             raise
         if not ok:
-            raise StorageUnavailableError(f"桶不可用: {bucket_name}")
+            logger.warning(f"MinIO 桶不可用: bucket={bucket_name}")
+            raise StorageUnavailableError("对象存储服务暂时不可用，请稍后重试")
 
     async def put_object(
         self,
@@ -425,9 +491,6 @@ class AsyncMinioStorage:
         sync_client = self._client_wrapper()
         await self._ensure_bucket_if_needed(sync_client, name)
 
-        if immutable:
-            await self._assert_not_exists(name, object_key)
-
         if isinstance(data, (bytes, bytearray)):
             stream = io.BytesIO(bytes(data))
             length = len(data)
@@ -438,21 +501,25 @@ class AsyncMinioStorage:
                     422, "流式上传必须提供 length", "STORAGE_OBJECT_KEY_INVALID", reason="length_required"
                 )
 
-        try:
-            result = await asyncio.to_thread(
-                sync_client._client.put_object,
-                bucket_name=name,
-                object_name=object_key,
-                data=stream,
-                length=length,
-                content_type=content_type,
-            )
-        except Exception as exc:
-            self._raise_storage_error(exc, name, object_key)
+        async with (self._get_immutable_lock(name, object_key) if immutable else nullcontext()):
+            if immutable:
+                await self._assert_not_exists(name, object_key)
 
-        if immutable:
-            await self._verify_etag(name, object_key, result.etag)
-        return result.etag
+            try:
+                result = await asyncio.to_thread(
+                    sync_client._client.put_object,
+                    bucket_name=name,
+                    object_name=object_key,
+                    data=stream,
+                    length=length,
+                    content_type=content_type,
+                )
+            except Exception as exc:
+                self._raise_storage_error(exc, name, object_key)
+
+            if immutable:
+                await self._verify_etag(name, object_key, result.etag)
+            return result.etag
 
     async def put_file(
         self,
@@ -468,23 +535,24 @@ class AsyncMinioStorage:
         sync_client = self._client_wrapper()
         await self._ensure_bucket_if_needed(sync_client, name)
 
-        if immutable:
-            await self._assert_not_exists(name, object_key)
+        async with (self._get_immutable_lock(name, object_key) if immutable else nullcontext()):
+            if immutable:
+                await self._assert_not_exists(name, object_key)
 
-        try:
-            result = await asyncio.to_thread(
-                sync_client._client.fput_object,
-                bucket_name=name,
-                object_name=object_key,
-                file_path=str(file_path),
-                content_type=content_type,
-            )
-        except Exception as exc:
-            self._raise_storage_error(exc, name, object_key)
+            try:
+                result = await asyncio.to_thread(
+                    sync_client._client.fput_object,
+                    bucket_name=name,
+                    object_name=object_key,
+                    file_path=str(file_path),
+                    content_type=content_type,
+                )
+            except Exception as exc:
+                self._raise_storage_error(exc, name, object_key)
 
-        if immutable:
-            await self._verify_etag(name, object_key, result.etag)
-        return result.etag
+            if immutable:
+                await self._verify_etag(name, object_key, result.etag)
+            return result.etag
 
     async def get_object(self, bucket: StorageBucket, object_key: str) -> bytes:
         validate_object_key(object_key)

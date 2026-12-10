@@ -9,6 +9,7 @@ import sys
 from collections.abc import Awaitable, Callable, Sequence
 
 from granian import Granian
+from granian.http import HTTP1Settings, HTTP2Settings
 
 from app.core.bootstrap import bootstrap_database, refresh_api_metadata, seed_base_data, sync_default_role_permissions
 from app.core.db_runtime import DatabaseRuntime
@@ -69,6 +70,8 @@ def serve() -> None:
         address=settings.HOST,
         port=settings.PORT,
         reload=settings.server_reload_enabled,
+        http1_settings=HTTP1Settings(header_read_timeout=10000, max_buffer_size=65536),
+        http2_settings=HTTP2Settings(max_headers_size=65536),
         **server_options,
         **RELOAD_CONFIG,
     ).serve()

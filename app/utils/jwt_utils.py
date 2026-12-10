@@ -63,7 +63,7 @@ def decode_token(token: str, *, expected_type: str) -> dict:
         "verify_exp": True,
         "verify_aud": True,
         "verify_iss": True,
-        "require": ["exp", "iat", "sub", "jti", "aud", "iss"],
+        "require": ["exp", "iat", "sub", "jti", "aud", "iss", "user_id", "session_version", "token_type"],
     }
     payload = jwt.decode(
         token,
@@ -75,4 +75,15 @@ def decode_token(token: str, *, expected_type: str) -> dict:
     )
     if payload.get("token_type") != expected_type:
         raise jwt.InvalidTokenError("invalid token type")
+    user_id = payload.get("user_id")
+    session_version = payload.get("session_version")
+    if type(user_id) is not int or user_id <= 0:
+        raise jwt.InvalidTokenError("invalid user_id claim")
+    if type(session_version) is not int or session_version < 0:
+        raise jwt.InvalidTokenError("invalid session_version claim")
+    if payload.get("sub") != str(user_id):
+        raise jwt.InvalidTokenError("subject claim mismatch")
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti.strip():
+        raise jwt.InvalidTokenError("invalid jti claim")
     return payload

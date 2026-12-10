@@ -9,9 +9,11 @@ from app.settings.config import settings
 
 
 BCRYPT_MAX_PASSWORD_BYTES = 72
-BOOTSTRAP_ADMIN_PASSWORD_LENGTH = 12
+BOOTSTRAP_ADMIN_PASSWORD_LENGTH = 16
 BOOTSTRAP_ADMIN_PASSWORD_SYMBOLS = "!@#$%^&*()-_=+[]{};:,.?/"
-BOOTSTRAP_ADMIN_PASSWORD_CHARACTERS = string.digits + BOOTSTRAP_ADMIN_PASSWORD_SYMBOLS
+BOOTSTRAP_ADMIN_PASSWORD_CHARACTERS = (
+    string.ascii_uppercase + string.ascii_lowercase + string.digits + BOOTSTRAP_ADMIN_PASSWORD_SYMBOLS
+)
 
 
 def get_password_policy() -> Dict[str, Union[int, bool]]:
@@ -31,6 +33,8 @@ def validate_bcrypt_password_length(password: str) -> Tuple[bool, str]:
     Starting with bcrypt 5.0.0, passwords longer than 72 bytes raise ValueError directly.
     We perform a single pre-check here to avoid turning a hashing failure into a 500 response.
     """
+    if len(password) > BCRYPT_MAX_PASSWORD_BYTES:
+        return False, f"密码长度不能超过{BCRYPT_MAX_PASSWORD_BYTES}个字节"
     password_bytes = password.encode("utf-8")
     if len(password_bytes) > BCRYPT_MAX_PASSWORD_BYTES:
         return False, f"密码长度不能超过{BCRYPT_MAX_PASSWORD_BYTES}个字节"
@@ -44,9 +48,13 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     :param hashed_password: Hashed password.
     :return: Verification result.
     """
+    if not isinstance(plain_password, str) or len(plain_password) > 128:
+        return False
     try:
         # Convert strings to bytes.
         plain_bytes = plain_password.encode("utf-8")
+        if len(plain_bytes) > BCRYPT_MAX_PASSWORD_BYTES:
+            return False
         hashed_bytes = hashed_password.encode("utf-8")
         return bcrypt.checkpw(plain_bytes, hashed_bytes)
     except Exception:
@@ -115,14 +123,14 @@ def generate_password(length: Optional[int] = None) -> str:
 
 def generate_bootstrap_admin_password(length: int = BOOTSTRAP_ADMIN_PASSWORD_LENGTH) -> str:
     """
-    Generate the bootstrap-only administrator password.
-
-    This password uses only digits and symbols to avoid depending on the regular password policy configuration.
+    Generate a high-entropy bootstrap administrator password covering all four character classes.
     """
-    if length < 2:
-        raise ValueError("首次引导密码长度不能少于2个字符")
+    if length < 4:
+        raise ValueError("首次引导密码长度不能少于4个字符")
 
     password_chars = [
+        secrets.choice(string.ascii_uppercase),
+        secrets.choice(string.ascii_lowercase),
         secrets.choice(string.digits),
         secrets.choice(BOOTSTRAP_ADMIN_PASSWORD_SYMBOLS),
     ]
@@ -174,34 +182,39 @@ def get_password_strength_score(password: str) -> Dict[str, Union[int, List[str]
     :param password: Password.
     :return: Strength score (0-100) and improvement suggestions.
     """
+    is_len_ok, len_msg = validate_bcrypt_password_length(password)
+    if not is_len_ok:
+        return {"score": 0, "suggestions": [len_msg]}
+
+    sample = password[:128]
     score = 0
     suggestions = []
 
     # Base length score, capped at 40 points.
-    length_score = min(40, len(password) * 4)
+    length_score = min(40, len(sample) * 4)
     score += length_score
 
     # Add a suggestion when the password is too short.
-    if len(password) < settings.PASSWORD_MIN_LENGTH:
+    if len(sample) < settings.PASSWORD_MIN_LENGTH:
         suggestions.append(f"密码长度至少应为{settings.PASSWORD_MIN_LENGTH}个字符")
 
     # Character-class diversity score, 15 points per class and 60 points max.
-    if re.search(r"[a-z]", password):
+    if re.search(r"[a-z]", sample):
         score += 15
     else:
         suggestions.append("添加小写字母可以提高密码强度")
 
-    if re.search(r"[A-Z]", password):
+    if re.search(r"[A-Z]", sample):
         score += 15
     else:
         suggestions.append("添加大写字母可以提高密码强度")
 
-    if re.search(r"\d", password):
+    if re.search(r"\d", sample):
         score += 15
     else:
         suggestions.append("添加数字可以提高密码强度")
 
-    if re.search(r'[!@#$%^&*(),.?":{}|<>]', password):
+    if re.search(r'[!@#$%^&*(),.?":{}|<>]', sample):
         score += 15
     else:
         suggestions.append("添加特殊字符可以提高密码强度")

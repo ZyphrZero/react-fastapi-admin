@@ -71,33 +71,54 @@ const resolveCurlBaseUrl = () => {
 
 const escapeSingleQuotes = (value) => String(value).replaceAll("'", "'\"'\"'")
 
+const stripControlChars = (value) =>
+  Array.from(String(value ?? ''))
+    .filter((ch) => {
+      const code = ch.charCodeAt(0)
+      return code >= 0x20 && code !== 0x7f
+    })
+    .join('')
+
+const sanitizeCurlUrlPath = (rawPath) =>
+  stripControlChars(rawPath)
+    .replaceAll("'", '%27')
+    .replace(/\s/g, (ch) => encodeURIComponent(ch))
+
 const appendQueryParams = (path, queryParams) => {
+  const safePath = sanitizeCurlUrlPath(path)
   if (!queryParams || typeof queryParams !== 'object' || Array.isArray(queryParams)) {
-    return path
+    return safePath
   }
   const searchParams = new URLSearchParams()
   for (const [key, value] of Object.entries(queryParams)) {
     if (value === null || typeof value === 'undefined') continue
     if (Array.isArray(value)) {
-      value.forEach((item) => searchParams.append(key, String(item)))
+      value.forEach((item) => searchParams.append(key, stripControlChars(item)))
     } else if (typeof value === 'object') {
-      searchParams.append(key, JSON.stringify(value))
+      searchParams.append(key, stripControlChars(JSON.stringify(value)))
     } else {
-      searchParams.append(key, String(value))
+      searchParams.append(key, stripControlChars(value))
     }
   }
-  const qs = searchParams.toString()
-  return qs ? `${path}?${qs}` : path
+  const qs = searchParams.toString().replaceAll("'", '%27')
+  return qs ? `${safePath}?${qs}` : safePath
 }
 
-export const buildCurlFromDetail = (log, accessToken) => {
+export const buildCurlFromDetail = (log, includeAuthPlaceholder = false) => {
   if (!log?.method || !log?.path) return ''
-  const method = String(log.method).toUpperCase()
+  const rawMethod = String(log.method).trim().toUpperCase()
+  const method = /^[A-Z]+$/.test(rawMethod) ? rawMethod : 'GET'
   const fullPath = appendQueryParams(log.path, log.query_params)
-  const lines = [`curl --request ${method} '${resolveCurlBaseUrl()}${fullPath}'`]
+  const safeUrl = escapeSingleQuotes(`${resolveCurlBaseUrl()}${fullPath}`)
+  const lines = [`curl --globoff --request ${method} '${safeUrl}'`]
 
-  if (accessToken) {
-    lines.push(`  --header 'Authorization: Bearer ${escapeSingleQuotes(accessToken)}'`)
+  const headersObj =
+    log.request_headers && typeof log.request_headers === 'object' ? log.request_headers : null
+  const hasRecordedAuthHeader = Boolean(
+    headersObj && Object.keys(headersObj).some((key) => key.toLowerCase() === 'authorization'),
+  )
+  if (includeAuthPlaceholder || hasRecordedAuthHeader) {
+    lines.push("  --header 'Authorization: Bearer <YOUR_ACCESS_TOKEN>'")
   }
 
   const body = log.request_body
@@ -109,7 +130,9 @@ export const buildCurlFromDetail = (log, accessToken) => {
 
   if (hasBody && method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
     const serialized = typeof body === 'string' ? body : JSON.stringify(body)
-    const contentType = log.request_headers?.['content-type'] || 'application/json'
+    const contentType = stripControlChars(
+      log.request_headers?.['content-type'] || 'application/json',
+    )
     lines.push(`  --header 'Content-Type: ${escapeSingleQuotes(contentType)}'`)
     lines.push(`  --data-raw '${escapeSingleQuotes(serialized)}'`)
   }

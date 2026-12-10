@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Optional
 
@@ -81,10 +83,33 @@ async def invalidate_user_cache(user_id: int) -> None:
     """Invalidate a cached User immediately after session or profile mutations."""
     if not settings.REDIS_ENABLED:
         return
-    try:
-        await get_common_redis_client().delete(_cache_key(user_id))
-    except Exception as exc:
-        logger.warning(f"认证用户缓存失效失败（忽略）: {exc}")
+    key = _cache_key(user_id)
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            await asyncio.shield(get_common_redis_client().delete(key))
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                await asyncio.sleep(0.02)
+    logger.warning(f"认证用户缓存失效失败（已重试，忽略）: user_id={user_id}, err={last_exc}")
+
+
+async def invalidate_users_cache(user_ids: Iterable[int]) -> None:
+    """Batch-invalidate cached users with bounded concurrency after shared permission mutations."""
+    if not settings.REDIS_ENABLED:
+        return
+    unique_ids = sorted({int(uid) for uid in user_ids if uid and int(uid) > 0})
+    if not unique_ids:
+        return
+    semaphore = asyncio.Semaphore(20)
+
+    async def _invalidate_one(uid: int) -> None:
+        async with semaphore:
+            await invalidate_user_cache(uid)
+
+    await asyncio.gather(*(_invalidate_one(uid) for uid in unique_ids))
 
 
 async def load_authed_user(user_id: int) -> Optional[User]:

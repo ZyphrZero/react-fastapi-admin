@@ -20,8 +20,8 @@ class BaseRole(BaseModel):
 class RoleCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=20, description="角色名称")
     desc: str = Field("", max_length=500, description="角色描述")
-    menu_paths: list[str] = Field(default_factory=list, description="菜单权限路径")
-    api_ids: list[int] = Field(default_factory=list, description="API权限ID列表")
+    menu_paths: list[str] = Field(default_factory=list, max_length=100, description="菜单权限路径")
+    api_ids: list[int] = Field(default_factory=list, max_length=1000, description="API权限ID列表")
 
     @field_validator("name")
     @classmethod
@@ -36,8 +36,8 @@ class RoleUpdate(BaseModel):
     id: int
     name: Optional[str] = Field(None, min_length=1, max_length=20, description="角色名称")
     desc: Optional[str] = Field(None, max_length=500, description="角色描述")
-    menu_paths: Optional[list[str]] = Field(None, description="菜单权限路径")
-    api_ids: Optional[list[int]] = Field(None, description="API权限ID列表")
+    menu_paths: Optional[list[str]] = Field(None, max_length=100, description="菜单权限路径")
+    api_ids: Optional[list[int]] = Field(None, max_length=1000, description="API权限ID列表")
 
     @field_validator("name")
     @classmethod

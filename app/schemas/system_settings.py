@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from enum import Enum
+import ipaddress
 import re
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.settings import settings
+from app.settings.config import validate_logs_root_dir
 
 _SAFE_RELATIVE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _UNSAFE_URL_CHARS_RE = re.compile(r'[\s"\'()\\<>]')
@@ -29,12 +32,63 @@ def _validate_safe_relative_dir(value: str, *, default: str, field_label: str) -
 def _validate_image_url(value: str) -> str:
     if not value:
         return ""
-    if _UNSAFE_URL_CHARS_RE.search(value):
+    if _UNSAFE_URL_CHARS_RE.search(value) or value.startswith("//"):
         raise ValueError("图片地址包含非法字符")
     lowered = value.lower()
     if lowered.startswith(("/static/", "https://", "http://")):
         return value
     raise ValueError("图片地址仅支持 /static/ 相对路径或 http(s):// 链接")
+
+
+def validate_public_base_url(raw: str, *, label: str, allow_bare_domain: bool = False) -> str:
+    """Validate a configured public base URL (local_full_url or oss_bucket_domain)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    if _UNSAFE_URL_CHARS_RE.search(cleaned) or cleaned.startswith("//"):
+        raise ValueError(f"{label}包含非法字符")
+    candidate = cleaned
+    if allow_bare_domain and "://" not in candidate:
+        candidate = f"https://{candidate}"
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() not in {"http", "https"} or not (parsed.hostname or "").strip():
+        raise ValueError(f"{label}必须为合法的 http(s):// 地址")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError(f"{label}不能包含认证信息、查询参数或锚点")
+    return cleaned.rstrip("/")
+
+
+def validate_oss_endpoint(raw: str) -> str:
+    """Validate an OSS endpoint and block loopback, unspecified, and cloud metadata SSRF targets."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    if _UNSAFE_URL_CHARS_RE.search(cleaned) or cleaned.startswith("//"):
+        raise ValueError("Endpoint 包含非法字符")
+    candidate = cleaned if cleaned.lower().startswith(("http://", "https://")) else f"https://{cleaned}"
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() not in {"http", "https"} or not (parsed.hostname or "").strip():
+        raise ValueError("Endpoint 必须为合法的域名或 http(s):// 地址")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError("Endpoint 不能包含认证信息、查询参数或锚点")
+    host = parsed.hostname.strip().lower()
+    if host == "localhost" or host.endswith(".localhost") or host in {"metadata.google.internal", "100.100.100.200"}:
+        raise ValueError("Endpoint 不允许指向本地回环或云元数据地址")
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        unmapped = getattr(addr, "ipv4_mapped", None) or addr
+        if (
+            unmapped.is_loopback
+            or unmapped.is_unspecified
+            or unmapped.is_link_local
+            or unmapped.is_multicast
+            or str(unmapped) == "100.100.100.200"
+        ):
+            raise ValueError("Endpoint 不允许指向本地回环或云元数据地址")
+    return cleaned
 
 
 class StorageProvider(str, Enum):
@@ -92,6 +146,21 @@ class StorageSettingsUpdate(BaseModel):
     @classmethod
     def normalize_upload_dir(cls, value: str) -> str:
         return _validate_safe_relative_dir(value, default="uploads", field_label="上传目录")
+
+    @field_validator("local_full_url")
+    @classmethod
+    def validate_local_full_url(cls, value: str) -> str:
+        return validate_public_base_url(value, label="本地访问域名", allow_bare_domain=False)
+
+    @field_validator("oss_endpoint")
+    @classmethod
+    def validate_endpoint(cls, value: str) -> str:
+        return validate_oss_endpoint(value)
+
+    @field_validator("oss_bucket_domain")
+    @classmethod
+    def validate_bucket_domain(cls, value: str) -> str:
+        return validate_public_base_url(value, label="Bucket 自定义域名", allow_bare_domain=True)
 
     @model_validator(mode="after")
     def validate_oss_required_fields(self) -> "StorageSettingsUpdate":
@@ -218,7 +287,8 @@ class LoggingSettingsUpdate(BaseModel):
 
     @model_validator(mode="after")
     def validate_logging_settings(self) -> "LoggingSettingsUpdate":
-        self.logs_root = _validate_safe_relative_dir(self.logs_root, default="app/logs", field_label="日志目录")
+        candidate = self.logs_root or "app/logs"
+        self.logs_root = validate_logs_root_dir(settings.BASE_DIR, candidate)
         if not self.log_rotation:
             self.log_rotation = "1 day"
         if not self.log_max_file_size:

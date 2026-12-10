@@ -2,14 +2,14 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class CredentialsSchema(BaseModel):
-    username: str = Field(..., description="用户名称", json_schema_extra={"example": "admin"})
-    password: str = Field(..., description="密码", json_schema_extra={"example": "123456"})
+    username: str = Field(..., min_length=1, max_length=64, description="用户名称", json_schema_extra={"example": "admin"})
+    password: str = Field(..., min_length=1, max_length=128, description="密码", json_schema_extra={"example": "123456"})
 
 
 class RegisterSchema(BaseModel):
-    username: str = Field(..., description="用户名称", json_schema_extra={"example": "alice"})
-    password: str = Field(..., description="密码", json_schema_extra={"example": "Demo@123"})
-    nickname: str | None = Field(default=None, description="昵称", json_schema_extra={"example": "Alice"})
+    username: str = Field(..., max_length=64, description="用户名称", json_schema_extra={"example": "alice"})
+    password: str = Field(..., min_length=1, max_length=128, description="密码", json_schema_extra={"example": "Demo@123"})
+    nickname: str | None = Field(default=None, max_length=30, description="昵称", json_schema_extra={"example": "Alice"})
 
     @field_validator("username", mode="before")
     @classmethod

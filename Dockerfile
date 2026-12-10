@@ -34,9 +34,11 @@ RUN python -m pip install --upgrade pip \
 
 COPY --from=frontend-builder /build/web/dist ./web/dist
 
-RUN useradd --create-home --shell /usr/sbin/nologin appuser \
-    && mkdir -p /app/storage /app/app/logs /app/exports/auditlogs \
-    && chown -R appuser:appuser /app/storage /app/app/logs /app/exports
+RUN groupadd --gid 10001 appuser \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin appuser \
+    && mkdir -p /app/storage /app/app/logs /app/exports/auditlogs /app/.runtime \
+    && chmod 700 /app/.runtime \
+    && chown -R 10001:10001 /app/storage /app/app/logs /app/exports /app/.runtime
 
 USER appuser
 

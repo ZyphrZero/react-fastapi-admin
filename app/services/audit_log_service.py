@@ -5,11 +5,14 @@ import csv
 import json
 import os
 import re
+import secrets
 import time
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from tortoise import Tortoise
+from tortoise.expressions import Q
 
 from app.core.exceptions import AuthorizationError, InvalidParameterError, RecordNotFoundError
 from app.models.admin import User
@@ -22,9 +25,12 @@ from app.utils.log_control import logger
 
 AUDIT_EXPORT_DIR = settings.BASE_DIR / "exports" / "auditlogs"
 AUDIT_EXPORT_MAX_ROWS = 50000
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+AUDIT_EXPORT_BATCH_SIZE = 2000
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "|", "%", "\t", "\r", "\n")
 AUDIT_EXPORT_RETENTION_SECONDS = 24 * 60 * 60
 SAFE_EXPORT_FILENAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]+\.csv$")
+OWNED_EXPORT_FILENAME_PATTERN = re.compile(r"^auditlog_export_u(\d+)_\d{14}_[0-9a-f]{16}\.csv$")
+_RESTRICTED_AUDIT_PATH_PREFIX = "/api/v1/system_settings"
 
 EXPORT_FIELD_MAP: tuple[tuple[str, str], ...] = (
     ("ID", "id"),
@@ -221,30 +227,50 @@ def _prune_expired_exports(export_dir: Path, retention_seconds: int = AUDIT_EXPO
 
 def _sanitize_csv_cell(value: Any) -> Any:
     """Neutralize spreadsheet formula injection payloads in exported CSV cells."""
-    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+    if not isinstance(value, str) or not value:
+        return value
+    stripped = value.lstrip(" \t\r\n\x00\x0b\x0c")
+    if value.startswith(_CSV_FORMULA_PREFIXES) or stripped.startswith(_CSV_FORMULA_PREFIXES):
         return f"'{value}"
     return value
 
 
-def _write_export_csv_sync(export_path: Path, rows: list[dict[str, Any]]) -> None:
+def _prepare_export_tmp_sync(export_path: Path) -> Path:
     export_path.parent.mkdir(parents=True, exist_ok=True)
     _prune_expired_exports(export_path.parent)
-
     fieldnames = [display_name for display_name, _ in EXPORT_FIELD_MAP]
     tmp_path = export_path.with_suffix(".csv.tmp")
+    with tmp_path.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+    return tmp_path
+
+
+def _append_export_batch_sync(tmp_path: Path, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    fieldnames = [display_name for display_name, _ in EXPORT_FIELD_MAP]
+    with tmp_path.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        for row in rows:
+            csv_row: dict[str, Any] = {}
+            for display_name, field_name in EXPORT_FIELD_MAP:
+                value = row.get(field_name)
+                if field_name in ("created_at", "updated_at") and isinstance(value, datetime):
+                    value = value.strftime("%Y-%m-%d %H:%M:%S")
+                csv_row[display_name] = _sanitize_csv_cell(value)
+            writer.writerow(csv_row)
+
+
+def _finalize_export_tmp_sync(tmp_path: Path, export_path: Path) -> None:
+    os.replace(tmp_path, export_path)
+
+
+def _write_export_csv_sync(export_path: Path, rows: list[dict[str, Any]]) -> None:
+    tmp_path = _prepare_export_tmp_sync(export_path)
     try:
-        with tmp_path.open("w", newline="", encoding="utf-8-sig") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fieldnames)
-            writer.writeheader()
-            for row in rows:
-                csv_row: dict[str, Any] = {}
-                for display_name, field_name in EXPORT_FIELD_MAP:
-                    value = row.get(field_name)
-                    if field_name in ("created_at", "updated_at") and isinstance(value, datetime):
-                        value = value.strftime("%Y-%m-%d %H:%M:%S")
-                    csv_row[display_name] = _sanitize_csv_cell(value)
-                writer.writerow(csv_row)
-        os.replace(tmp_path, export_path)
+        _append_export_batch_sync(tmp_path, rows)
+        _finalize_export_tmp_sync(tmp_path, export_path)
     finally:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
@@ -255,6 +281,45 @@ class AuditLogService:
     def ensure_superuser(actor: User, detail: str = "权限不足，只有超级管理员可以管理审计日志") -> None:
         if not getattr(actor, "is_superuser", False):
             raise AuthorizationError(detail)
+
+    @staticmethod
+    async def _list_superuser_identities() -> tuple[list[int], list[str]]:
+        if not getattr(Tortoise, "_inited", False):
+            return [], []
+        rows = await User.filter(is_superuser=True).values("id", "username")
+        ids = sorted({int(row["id"]) for row in rows if row.get("id")})
+        usernames = sorted({str(row["username"]) for row in rows if row.get("username")})
+        return ids, usernames
+
+    @classmethod
+    async def build_actor_scope_q(cls, actor: User | None) -> Q | None:
+        """Restrict non-superusers from viewing superuser or system-settings audit logs."""
+        if actor is None or getattr(actor, "is_superuser", False):
+            return None
+
+        scope_q = ~Q(path=_RESTRICTED_AUDIT_PATH_PREFIX) & ~Q(path__startswith=f"{_RESTRICTED_AUDIT_PATH_PREFIX}/")
+        su_ids, su_usernames = await cls._list_superuser_identities()
+        if su_ids:
+            scope_q &= ~Q(user_id__in=su_ids)
+        if su_usernames:
+            scope_q &= ~Q(username__in=su_usernames)
+        return scope_q
+
+    @classmethod
+    async def _is_restricted_log_for_actor(cls, detail: dict[str, Any], actor: User | None) -> bool:
+        if actor is None or getattr(actor, "is_superuser", False):
+            return False
+        path = str(detail.get("path") or "")
+        if path == _RESTRICTED_AUDIT_PATH_PREFIX or path.startswith(f"{_RESTRICTED_AUDIT_PATH_PREFIX}/"):
+            return True
+        su_ids, su_usernames = await cls._list_superuser_identities()
+        raw_uid = detail.get("user_id")
+        if raw_uid is not None and int(raw_uid) in su_ids:
+            return True
+        username = str(detail.get("username") or "")
+        if username and username in su_usernames:
+            return True
+        return False
 
     @staticmethod
     async def _attach_user_uuids(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -305,6 +370,7 @@ class AuditLogService:
         min_response_time: int | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
+        actor: User | None = None,
     ) -> dict[str, Any]:
         normalized_start = normalize_app_datetime(start_time)
         normalized_end = normalize_app_datetime(end_time)
@@ -335,22 +401,31 @@ class AuditLogService:
             start_time=normalized_start,
             end_time=normalized_end,
         )
+        scope_q = await self.build_actor_scope_q(actor)
+        if scope_q is not None:
+            base_q &= scope_q
+
         result = await audit_log_repository.list_logs(
             page_size=page_size,
             cursor=cursor,
             base_q=base_q,
+            scope_q=scope_q,
         )
         await self._attach_user_uuids(result["data"])
         return result
 
-    async def get_audit_log_detail(self, log_id: int) -> dict[str, Any]:
+    async def get_audit_log_detail(self, log_id: int, *, actor: User | None = None) -> dict[str, Any]:
         detail = await audit_log_repository.get_detail(log_id)
+        if await self._is_restricted_log_for_actor(detail, actor):
+            raise AuthorizationError("权限不足，无法查看超级管理员或系统设置审计日志")
+        scope_q = await self.build_actor_scope_q(actor)
         await self._attach_user_uuids([detail])
         recent_actor_logs = await audit_log_repository.list_actor_timeline(
             current_log_id=int(detail["id"]),
             user_id=int(detail.get("user_id") or 0),
             username=str(detail.get("username") or ""),
             ip_address=str(detail.get("ip_address") or ""),
+            scope_q=scope_q,
         )
         client_info = parse_user_agent(str(detail.get("user_agent") or ""))
         diagnosis = diagnose_status(
@@ -392,7 +467,12 @@ class AuditLogService:
         self.ensure_superuser(actor, "权限不足，只有超级管理员可以清空日志")
         return await audit_log_repository.clear_logs(days)
 
-    async def export_audit_logs(self, payload: AuditLogExportRequest) -> dict[str, Any]:
+    async def export_audit_logs(
+        self,
+        payload: AuditLogExportRequest,
+        *,
+        actor: User | None = None,
+    ) -> dict[str, Any]:
         normalized_start = normalize_app_datetime(payload.start_time)
         normalized_end = normalize_app_datetime(payload.end_time)
         if normalized_start and normalized_end and normalized_start > normalized_end:
@@ -422,30 +502,55 @@ class AuditLogService:
             start_time=normalized_start,
             end_time=normalized_end,
         )
-        raw_rows = await audit_log_repository.list_for_export(base_q, limit=AUDIT_EXPORT_MAX_ROWS)
-        truncated = len(raw_rows) > AUDIT_EXPORT_MAX_ROWS
-        rows = raw_rows[:AUDIT_EXPORT_MAX_ROWS]
-        await self._attach_user_uuids(rows)
+        scope_q = await self.build_actor_scope_q(actor)
+        if scope_q is not None:
+            base_q &= scope_q
 
+        owner_id = int(getattr(actor, "id", 0) or 0)
         timestamp = app_now().strftime("%Y%m%d%H%M%S")
-        short_id = uuid.uuid4().hex[:6]
-        export_file = f"auditlog_export_{timestamp}_{short_id}.csv"
+        random_hex = secrets.token_hex(8)
+        if owner_id > 0:
+            export_file = f"auditlog_export_u{owner_id}_{timestamp}_{random_hex}.csv"
+        else:
+            export_file = f"auditlog_export_{timestamp}_{random_hex}.csv"
         export_path = AUDIT_EXPORT_DIR / export_file
 
+        written_count = 0
+        truncated = False
+        tmp_path: Path | None = None
         try:
-            await asyncio.to_thread(_write_export_csv_sync, export_path, rows)
+            tmp_path = await asyncio.to_thread(_prepare_export_tmp_sync, export_path)
+            async for batch in audit_log_repository.iter_export_batches(
+                base_q,
+                limit=AUDIT_EXPORT_MAX_ROWS,
+                batch_size=AUDIT_EXPORT_BATCH_SIZE,
+            ):
+                remaining = AUDIT_EXPORT_MAX_ROWS - written_count
+                if remaining <= 0:
+                    truncated = True
+                    break
+                if len(batch) > remaining:
+                    batch = batch[:remaining]
+                    truncated = True
+                await self._attach_user_uuids(batch)
+                await asyncio.to_thread(_append_export_batch_sync, tmp_path, batch)
+                written_count += len(batch)
+            await asyncio.to_thread(_finalize_export_tmp_sync, tmp_path, export_path)
         except Exception as exc:
             logger.exception(f"Failed to export audit logs to CSV: {exc}")
             raise
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
 
         return {
             "filename": export_file,
-            "count": len(rows),
+            "count": written_count,
             "truncated": truncated,
             "ready": True,
         }
 
-    def resolve_export_file_path(self, filename: str) -> Path:
+    def resolve_export_file_path(self, filename: str, *, actor: User | None = None) -> Path:
         if (
             not filename
             or ".." in filename
@@ -455,16 +560,26 @@ class AuditLogService:
         ):
             raise InvalidParameterError("无效的文件名")
 
+        if actor is not None and not getattr(actor, "is_superuser", False):
+            match = OWNED_EXPORT_FILENAME_PATTERN.fullmatch(filename)
+            actor_id = int(getattr(actor, "id", 0) or 0)
+            if not match or int(match.group(1)) != actor_id:
+                raise AuthorizationError("无权下载其他用户的审计导出文件")
+
         export_root = AUDIT_EXPORT_DIR.resolve()
-        file_path = (AUDIT_EXPORT_DIR / filename).resolve()
+        candidate = AUDIT_EXPORT_DIR / filename
+        if candidate.is_symlink():
+            raise InvalidParameterError("无效的文件名")
+        file_path = candidate.resolve()
         if export_root not in file_path.parents:
             raise InvalidParameterError("无效的文件名")
         if not file_path.is_file():
             raise RecordNotFoundError("文件不存在或已被删除")
         return file_path
 
-    async def get_audit_log_statistics(self, days: int = 7) -> dict[str, Any]:
-        return await audit_log_repository.get_statistics(days)
+    async def get_audit_log_statistics(self, days: int = 7, *, actor: User | None = None) -> dict[str, Any]:
+        scope_q = await self.build_actor_scope_q(actor)
+        return await audit_log_repository.get_statistics(days, scope_q=scope_q)
 
 
 audit_log_service = AuditLogService()

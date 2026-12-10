@@ -174,3 +174,10 @@ class InvalidParameterError(CustomHTTPException):
 
     def __init__(self, detail: str = "参数无效", data: Optional[Dict[str, Any]] = None):
         super().__init__(status_code=400, detail=detail, data=data)
+
+
+class RequestEntityTooLargeError(CustomHTTPException):
+    """Request body size limit exceeded (HTTP 413)."""
+
+    def __init__(self, detail: str = "请求体大小超出限制", data: Optional[Dict[str, Any]] = None):
+        super().__init__(status_code=413, detail=detail, data=data)

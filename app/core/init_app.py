@@ -8,10 +8,12 @@ from app.settings.config import settings
 from app.utils.log_control import AccessLogMiddleware
 
 from .middlewares import (
+    ApiIpPreRateLimitMiddleware,
     BackGroundTaskMiddleware,
     DatabaseContextMiddleware,
     HttpAuditLogMiddleware,
     IpWhitelistMiddleware,
+    RequestBodyLimitMiddleware,
     RequestIdMiddleware,
     SecurityHeadersMiddleware,
     UnhandledExceptionMiddleware,
@@ -31,6 +33,8 @@ def make_middlewares() -> list[Middleware]:
         ),
         Middleware(DatabaseContextMiddleware),
         Middleware(IpWhitelistMiddleware, exempt_paths=["/health"]),
+        Middleware(RequestBodyLimitMiddleware),
+        Middleware(ApiIpPreRateLimitMiddleware),
         Middleware(BackGroundTaskMiddleware),
         Middleware(
             AccessLogMiddleware,

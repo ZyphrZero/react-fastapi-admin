@@ -1,15 +1,19 @@
 import asyncio
 import os
 import posixpath
+import re
 import uuid
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Dict, List
+from urllib.parse import urlparse
 
 from fastapi import HTTPException, UploadFile, status
 from PIL import Image, ImageOps, UnidentifiedImageError
+from tortoise import Tortoise
 
+from app.models.admin import User
 from app.services.system_setting_service import system_setting_service
 from app.settings.config import settings
 from app.utils.log_control import logger
@@ -26,6 +30,23 @@ except ImportError:
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 UPLOAD_READ_CHUNK_BYTES = 256 * 1024  # 256 KB
 MAX_IMAGE_PIXELS = 25_000_000  # 25 MP cap to prevent decompression bombs
+MAX_GIF_FRAMES = 200
+MAX_ANIMATED_TOTAL_PIXELS = MAX_IMAGE_PIXELS * 4
+
+# Configure Pillow's global decompression bomb threshold once at import time instead of mutating it per request thread.
+if Image.MAX_IMAGE_PIXELS is None or Image.MAX_IMAGE_PIXELS > MAX_IMAGE_PIXELS:
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
+_IMAGE_FORMAT_EXTENSION_MAP: dict[str, str] = {
+    "JPEG": ".jpg",
+    "PNG": ".png",
+    "GIF": ".gif",
+    "WEBP": ".webp",
+}
+_IMAGE_POLYGLOT_PATTERN = re.compile(
+    rb"<!doctype\s+html|<html\b|<script\b|<svg\b|<\?xml\b",
+    re.IGNORECASE,
+)
 
 ALLOWED_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp"})
 ALLOWED_FILE_EXTENSIONS = frozenset(
@@ -112,20 +133,34 @@ class UploadController:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"非法的{label}")
         return "/".join(parts)
 
-    @staticmethod
-    def _resolve_contained_local_path(relative_path: str) -> Path:
+    @classmethod
+    def _resolve_contained_local_path(cls, relative_path: str, local_upload_dir: str = "uploads") -> Path:
         storage_root = settings.storage_root_path.resolve()
-        if not relative_path or "\\" in relative_path or ":" in relative_path:
+        safe_upload_dir = cls._validate_relative_segment(local_upload_dir or "uploads", label="本地上传目录")
+        if not relative_path or "\x00" in relative_path or "\\" in relative_path or ":" in relative_path:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的本地文件路径")
         rel_path = Path(relative_path)
         if rel_path.is_absolute() or any(part in {"..", "."} for part in rel_path.parts):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="非法的本地文件路径")
 
-        candidate = storage_root / rel_path
-        if candidate.is_symlink():
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不允许操作符号链接文件")
-        resolved = candidate.resolve()
-        if resolved == storage_root or not resolved.is_relative_to(storage_root):
+        normalized_rel = "/".join(rel_path.parts)
+        if not normalized_rel.startswith(f"{safe_upload_dir}/"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="路径超出允许的本地上传目录范围")
+
+        current = storage_root
+        for part in rel_path.parts:
+            current = current / part
+            if current.is_symlink():
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不允许操作符号链接文件")
+
+        upload_root = (storage_root / safe_upload_dir).resolve()
+        resolved = current.resolve()
+        if (
+            resolved == storage_root
+            or resolved == upload_root
+            or not resolved.is_relative_to(upload_root)
+            or not resolved.is_relative_to(storage_root)
+        ):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="路径超出本地存储目录范围")
         return resolved
 
@@ -166,7 +201,111 @@ class UploadController:
     @staticmethod
     def is_local_file_key(file_key: str, storage_settings: dict) -> bool:
         local_full_url = storage_settings.get("local_full_url", "").rstrip("/")
-        return file_key.startswith("/static/") or bool(local_full_url and file_key.startswith(local_full_url))
+        return file_key.startswith("/static/") or bool(local_full_url and file_key.startswith(f"{local_full_url}/"))
+
+    @staticmethod
+    def _extract_local_relative_path(file_path: str, storage_settings: dict) -> str | None:
+        local_full_url = storage_settings.get("local_full_url", "").rstrip("/")
+        if local_full_url and file_path.startswith(f"{local_full_url}/"):
+            return file_path[len(local_full_url) :].lstrip("/")
+        if file_path.startswith("/static/"):
+            return file_path[len("/static/") :].lstrip("/")
+        return None
+
+    @staticmethod
+    def _extract_oss_object_key(file_url_or_key: str, storage_settings: dict) -> str | None:
+        raw = (file_url_or_key or "").strip()
+        if not raw or "?" in raw or "#" in raw:
+            return None
+        if "://" not in raw:
+            if raw.startswith("/"):
+                return None
+            return raw.lstrip("/")
+
+        parsed = urlparse(raw)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return None
+        host = parsed.netloc.lower()
+        key = parsed.path.lstrip("/")
+        if not key:
+            return None
+
+        allowed_hosts: set[str] = set()
+        bucket_domain = (storage_settings.get("oss_bucket_domain") or "").strip()
+        if bucket_domain:
+            parsed_domain = urlparse(bucket_domain if "://" in bucket_domain else f"https://{bucket_domain}")
+            if parsed_domain.netloc:
+                allowed_hosts.add(parsed_domain.netloc.lower())
+
+        bucket_name = (storage_settings.get("oss_bucket_name") or "").strip()
+        endpoint = (storage_settings.get("oss_endpoint") or "").strip()
+        if bucket_name and endpoint:
+            parsed_endpoint = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}")
+            if parsed_endpoint.netloc:
+                allowed_hosts.add(f"{bucket_name}.{parsed_endpoint.netloc}".lower())
+
+        if host in allowed_hosts:
+            return key
+        return None
+
+    def is_managed_category_url(self, file_url: str, storage_settings: dict, category: str) -> bool:
+        """Return True only when `file_url` points to a managed file strictly under `<upload_dir>/<category>/`."""
+        raw = (file_url or "").strip()
+        if not raw or "?" in raw or "#" in raw or "\\" in raw:
+            return False
+        try:
+            safe_category = self._validate_relative_segment(category, label="文件分类")
+        except HTTPException:
+            return False
+
+        if self.is_local_file_key(raw, storage_settings):
+            relative_path = self._extract_local_relative_path(raw, storage_settings)
+            if not relative_path:
+                return False
+            local_upload_dir = storage_settings.get("local_upload_dir") or "uploads"
+            try:
+                safe_upload_dir = self._validate_relative_segment(local_upload_dir, label="本地上传目录")
+                self._resolve_contained_local_path(relative_path, safe_upload_dir)
+                normalized_rel = self._validate_relative_segment(relative_path, label="本地文件路径")
+            except HTTPException:
+                return False
+            return normalized_rel.startswith(f"{safe_upload_dir}/{safe_category}/")
+
+        if self.is_object_storage_enabled(storage_settings):
+            object_key = self._extract_oss_object_key(raw, storage_settings)
+            if not object_key:
+                return False
+            oss_upload_dir = storage_settings.get("oss_upload_dir") or "uploads"
+            try:
+                safe_oss_dir = self._validate_relative_segment(oss_upload_dir, label="对象存储上传目录")
+                safe_key = self._validate_oss_object_key(safe_oss_dir, object_key)
+            except HTTPException:
+                return False
+            return safe_key.startswith(f"{safe_oss_dir}/{safe_category}/")
+
+        return False
+
+    async def delete_scoped_file(
+        self,
+        file_url: str,
+        storage_settings: dict | None = None,
+        category: str = "avatar",
+    ) -> bool:
+        """Delete a previously uploaded managed file only when it belongs to `category`."""
+        resolved_settings = storage_settings if storage_settings is not None else await self.get_storage_settings()
+        if not self.is_managed_category_url(file_url, resolved_settings, category):
+            return False
+        if self.is_local_file_key(file_url, resolved_settings):
+            return await self.delete_local_file(file_url, resolved_settings)
+
+        object_key = self._extract_oss_object_key(file_url, resolved_settings)
+        if not object_key:
+            return False
+        upload_dir = resolved_settings.get("oss_upload_dir") or "uploads"
+        safe_key = self._validate_oss_object_key(upload_dir, object_key)
+        bucket = self.build_oss_bucket(resolved_settings)
+        await asyncio.to_thread(bucket.delete_object, safe_key)
+        return True
 
     def generate_oss_file_name(self, original_filename: str | None, extension_override: str | None = None) -> str:
         """Generate an object-storage filename based on the current time and a UUID."""
@@ -176,37 +315,43 @@ class UploadController:
         return f"{timestamp}_{random_uuid}{ext}"
 
     @staticmethod
-    def _validate_image_bytes_sync(file_content: bytes) -> None:
-        previous_max_pixels = Image.MAX_IMAGE_PIXELS
-        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    def _validate_image_bytes_sync(file_content: bytes) -> str:
+        if _IMAGE_POLYGLOT_PATTERN.search(file_content):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="检测到不安全的图片内容")
         try:
             with Image.open(BytesIO(file_content)) as image:
-                if image.format not in {"JPEG", "PNG", "GIF", "WEBP"}:
+                canonical_ext = _IMAGE_FORMAT_EXTENSION_MAP.get(image.format or "")
+                if not canonical_ext:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的图片文件内容")
                 width, height = image.size
-                if width * height > MAX_IMAGE_PIXELS:
+                if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片分辨率超出安全限制")
+                n_frames = int(getattr(image, "n_frames", 1) or 1)
+                if n_frames > MAX_GIF_FRAMES or width * height * n_frames > MAX_ANIMATED_TOTAL_PIXELS:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="动态图片帧数或总像素超出安全限制")
                 image.verify()
+                return canonical_ext
         except HTTPException:
             raise
         except Image.DecompressionBombError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片像素尺寸超出安全限制") from exc
         except (UnidentifiedImageError, OSError, ValueError) as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无法识别的图片文件") from exc
-        finally:
-            Image.MAX_IMAGE_PIXELS = previous_max_pixels
 
     def convert_avatar_to_webp(self, file_content: bytes, max_edge: int = 512, quality: int = 82) -> bytes:
         """Convert an avatar image to WebP and constrain the final dimensions."""
-        previous_max_pixels = Image.MAX_IMAGE_PIXELS
-        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+        if _IMAGE_POLYGLOT_PATTERN.search(file_content):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="检测到不安全的图片内容")
         try:
             with Image.open(BytesIO(file_content)) as image:
-                if image.format not in {"JPEG", "PNG", "GIF", "WEBP"}:
+                if image.format not in _IMAGE_FORMAT_EXTENSION_MAP:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的图片文件内容")
                 width, height = image.size
-                if width * height > MAX_IMAGE_PIXELS:
+                if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片分辨率超出安全限制")
+                n_frames = int(getattr(image, "n_frames", 1) or 1)
+                if n_frames > MAX_GIF_FRAMES or width * height * n_frames > MAX_ANIMATED_TOTAL_PIXELS:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="动态图片帧数或总像素超出安全限制")
                 image = ImageOps.exif_transpose(image)
 
                 if image.mode in {"RGBA", "LA"} or (image.mode == "P" and "transparency" in image.info):
@@ -227,8 +372,6 @@ class UploadController:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无法识别的图片文件") from exc
         except OSError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片处理失败，请更换文件重试") from exc
-        finally:
-            Image.MAX_IMAGE_PIXELS = previous_max_pixels
 
     def generate_oss_path(self, upload_dir: str, file_type: str = "common") -> str:
         """Generate an object-storage path based on file type and the current date."""
@@ -277,8 +420,8 @@ class UploadController:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传文件内容不能为空")
         return content
 
-    async def check_image_file(self, file: UploadFile) -> bytes:
-        """Validate an uploaded image file by extension, bounded size, and real image decoding."""
+    async def check_image_file_with_ext(self, file: UploadFile) -> tuple[bytes, str]:
+        """Validate an uploaded image and return both bytes and the decoded canonical extension."""
         file_extension = self.get_file_extension(file.filename)
         if file_extension not in ALLOWED_IMAGE_EXTENSIONS:
             raise HTTPException(
@@ -287,11 +430,21 @@ class UploadController:
             )
 
         file_content = await self._read_upload_with_limit(file)
-        await asyncio.to_thread(self._validate_image_bytes_sync, file_content)
+        canonical_ext = await asyncio.to_thread(self._validate_image_bytes_sync, file_content)
+        return file_content, canonical_ext
+
+    async def check_image_file(self, file: UploadFile) -> bytes:
+        """Validate an uploaded image file by extension, bounded size, and real image decoding."""
+        file_content, _ = await self.check_image_file_with_ext(file)
         return file_content
 
     async def check_file(self, file: UploadFile) -> bytes:
         """Validate a generic uploaded file against extension allowlist and bounded size."""
+        file_content, _ = await self.check_file_with_ext(file)
+        return file_content
+
+    async def check_file_with_ext(self, file: UploadFile) -> tuple[bytes, str | None]:
+        """Validate a generic uploaded file and return a canonical extension override for images."""
         file_extension = self.get_file_extension(file.filename)
         if not file_extension or file_extension in FORBIDDEN_EXTENSIONS or file_extension not in ALLOWED_FILE_EXTENSIONS:
             raise HTTPException(
@@ -300,9 +453,10 @@ class UploadController:
             )
 
         file_content = await self._read_upload_with_limit(file)
+        canonical_ext: str | None = None
         if file_extension in ALLOWED_IMAGE_EXTENSIONS:
-            await asyncio.to_thread(self._validate_image_bytes_sync, file_content)
-        return file_content
+            canonical_ext = await asyncio.to_thread(self._validate_image_bytes_sync, file_content)
+        return file_content, canonical_ext
 
     def validate_object_storage_config(self, storage_settings: dict) -> None:
         if not OSS_AVAILABLE:
@@ -331,10 +485,22 @@ class UploadController:
 
     @staticmethod
     def build_oss_file_url(storage_settings: dict, object_key: str) -> str:
-        bucket_domain = storage_settings.get("oss_bucket_domain", "")
+        clean_key = object_key.lstrip("/")
+        bucket_domain = (storage_settings.get("oss_bucket_domain") or "").strip().rstrip("/")
         if bucket_domain:
-            return f"https://{bucket_domain}/{object_key}"
-        return f"https://{storage_settings['oss_bucket_name']}.{storage_settings['oss_endpoint']}/{object_key}"
+            if bucket_domain.startswith(("http://", "https://")):
+                return f"{bucket_domain}/{clean_key}"
+            return f"https://{bucket_domain}/{clean_key}"
+
+        endpoint = (storage_settings["oss_endpoint"] or "").strip().rstrip("/")
+        if endpoint.startswith(("http://", "https://")):
+            parsed = urlparse(endpoint)
+            scheme = parsed.scheme or "https"
+            host = parsed.netloc
+        else:
+            scheme = "https"
+            host = endpoint
+        return f"{scheme}://{storage_settings['oss_bucket_name']}.{host}/{clean_key}"
 
     async def upload_to_local(
         self,
@@ -398,9 +564,9 @@ class UploadController:
 
     async def upload_image(self, file: UploadFile) -> Dict:
         """Upload a single image to object storage or local storage."""
-        file_content = await self.check_image_file(file)
+        file_content, canonical_ext = await self.check_image_file_with_ext(file)
         safe_original_name = (file.filename or "image").strip() or "image"
-        file_name = self.generate_oss_file_name(safe_original_name)
+        file_name = self.generate_oss_file_name(safe_original_name, extension_override=canonical_ext)
         file_url = await self.upload_to_oss(file_content, file_name, file_type="image")
         return {"url": file_url, "name": safe_original_name, "size": len(file_content)}
 
@@ -424,10 +590,10 @@ class UploadController:
         result = []
 
         for file in files:
-            file_content = await self.check_file(file)
+            file_content, canonical_ext = await self.check_file_with_ext(file)
             safe_original_name = (file.filename or "file").strip() or "file"
-            file_name = self.generate_oss_file_name(safe_original_name)
-            file_extension = self.get_file_extension(safe_original_name)
+            file_name = self.generate_oss_file_name(safe_original_name, extension_override=canonical_ext)
+            file_extension = canonical_ext or self.get_file_extension(safe_original_name)
             file_type = "common"
 
             if file_extension in ALLOWED_IMAGE_EXTENSIONS:
@@ -489,18 +655,14 @@ class UploadController:
             ) from exc
 
     async def delete_local_file(self, file_path: str, storage_settings: dict) -> bool:
-        """Safely delete a file strictly inside `settings.storage_root_path`."""
+        """Safely delete a file strictly inside `settings.storage_root_path/<local_upload_dir>`."""
         try:
-            local_storage_full_url = storage_settings.get("local_full_url", "").rstrip("/")
-
-            if local_storage_full_url and file_path.startswith(f"{local_storage_full_url}/"):
-                relative_path = file_path[len(local_storage_full_url) :].lstrip("/")
-            elif file_path.startswith("/static/"):
-                relative_path = file_path[len("/static/") :].lstrip("/")
-            else:
+            relative_path = self._extract_local_relative_path(file_path, storage_settings)
+            if not relative_path:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的本地文件路径")
 
-            resolved_path = self._resolve_contained_local_path(relative_path)
+            local_upload_dir = storage_settings.get("local_upload_dir") or "uploads"
+            resolved_path = self._resolve_contained_local_path(relative_path, local_upload_dir)
 
             def _unlink() -> bool:
                 if resolved_path.is_file():
@@ -522,16 +684,62 @@ class UploadController:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="删除本地文件失败，请稍后重试"
             ) from exc
 
+    async def _ensure_file_not_in_use(self, file_key: str, storage_settings: dict) -> None:
+        """Block manual deletion of files actively referenced by login settings or user avatars."""
+        candidates: set[str] = {file_key.strip()}
+        if self.is_local_file_key(file_key, storage_settings):
+            rel = self._extract_local_relative_path(file_key, storage_settings)
+            if rel:
+                candidates.add(f"/static/{rel}")
+                local_full_url = storage_settings.get("local_full_url", "").rstrip("/")
+                if local_full_url:
+                    candidates.add(f"{local_full_url}/{rel}")
+        elif self.is_object_storage_enabled(storage_settings):
+            oss_key = self._extract_oss_object_key(file_key, storage_settings)
+            if oss_key:
+                candidates.add(oss_key)
+                try:
+                    candidates.add(self.build_oss_file_url(storage_settings, oss_key))
+                except Exception:
+                    pass
+
+        candidates.discard("")
+        if not candidates:
+            return
+
+        active_login_image = (settings.LOGIN_PAGE_IMAGE_URL or "").strip()
+        if getattr(Tortoise, "_inited", False):
+            try:
+                app_settings = await system_setting_service.get_application_settings()
+                active_login_image = str(app_settings.get("login_page_image_url") or active_login_image).strip()
+            except Exception:
+                pass
+        if active_login_image and active_login_image in candidates:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="该文件当前正被登录页背景图使用，无法删除",
+            )
+
+        if getattr(Tortoise, "_inited", False):
+            if await User.filter(avatar__in=list(candidates)).exists():
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="该文件当前正被用户头像使用，无法删除",
+                )
+
     async def delete_file(self, file_key: str) -> bool:
         """Delete a file from OSS or local storage."""
         storage_settings = await self.get_storage_settings()
+        await self._ensure_file_not_in_use(file_key, storage_settings)
+
         if not self.is_object_storage_enabled(storage_settings):
             return await self.delete_local_file(file_key, storage_settings)
         if self.is_local_file_key(file_key, storage_settings):
             return await self.delete_local_file(file_key, storage_settings)
 
         upload_dir = storage_settings.get("oss_upload_dir") or "uploads"
-        safe_key = self._validate_oss_object_key(upload_dir, file_key)
+        extracted_key = self._extract_oss_object_key(file_key, storage_settings) or file_key
+        safe_key = self._validate_oss_object_key(upload_dir, extracted_key)
 
         try:
             bucket = self.build_oss_bucket(storage_settings)
@@ -545,8 +753,8 @@ class UploadController:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="删除文件失败，请稍后重试"
             ) from exc
 
-    async def set_public_acl(self, prefix: str = None) -> Dict:
-        """Set public-read ACL on files under the validated OSS upload prefix."""
+    async def set_public_acl(self, prefix: str | None = None) -> Dict:
+        """Set public-read ACL strictly on public avatar/image prefixes under OSS upload dir."""
         storage_settings = await self.get_storage_settings()
         if not self.is_object_storage_enabled(storage_settings):
             return {
@@ -557,7 +765,19 @@ class UploadController:
             }
 
         upload_dir = storage_settings.get("oss_upload_dir") or "uploads"
-        full_prefix = self._normalize_oss_prefix(upload_dir, prefix)
+        base_dir = self._validate_relative_segment(upload_dir, label="对象存储上传目录")
+        allowed_public_roots = (f"{base_dir}/avatar", f"{base_dir}/image")
+
+        if not prefix or not prefix.strip():
+            target_prefixes = [f"{base_dir}/avatar/", f"{base_dir}/image/"]
+        else:
+            full_prefix = self._normalize_oss_prefix(upload_dir, prefix)
+            if not any(full_prefix == root or full_prefix.startswith(f"{root}/") for root in allowed_public_roots):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="仅允许对 avatar 或 image 目录设置公共读权限",
+                )
+            target_prefixes = [full_prefix]
 
         try:
             bucket = self.build_oss_bucket(storage_settings)
@@ -565,14 +785,15 @@ class UploadController:
             def _apply_acl() -> tuple[int, int]:
                 count = 0
                 error_count = 0
-                for obj in oss2.ObjectIterator(bucket, prefix=full_prefix):
-                    if obj.key.endswith("/"):
-                        continue
-                    try:
-                        bucket.put_object_acl(obj.key, oss2.OBJECT_ACL_PUBLIC_READ)
-                        count += 1
-                    except Exception:
-                        error_count += 1
+                for item_prefix in target_prefixes:
+                    for obj in oss2.ObjectIterator(bucket, prefix=item_prefix):
+                        if obj.key.endswith("/"):
+                            continue
+                        try:
+                            bucket.put_object_acl(obj.key, oss2.OBJECT_ACL_PUBLIC_READ)
+                            count += 1
+                        except Exception:
+                            error_count += 1
                 return count, error_count
 
             count, error_count = await asyncio.to_thread(_apply_acl)
