@@ -10,7 +10,7 @@
   <strong>一个基于 FastAPI + React + shadcn/ui 的现代化后台管理系统</strong>
 </p>
 
-**Go 重构版本（Go + Gin + GORM + React + Vite + Bun）**：https://github.com/ZyphrZero/react-go-admin
+**Go 重构版本（Go + Gin + GORM + MyGo 桌面端 + React + Vite + npm）**：https://github.com/ZyphrZero/react-go-admin
 
 <p>
   默认以 SQLite 开箱启动，采用显式运维命令管理迁移与基础数据；内置 JWT 双令牌认证与自主注册开关、RBAC 权限治理、全链路追踪与审计工作台、系统运行期设置、文件/图像上传，以及按需启用的 Redis / MinIO / TaskIQ 扩展。

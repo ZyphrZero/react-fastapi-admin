@@ -10,7 +10,7 @@
   <strong>A modern admin management system built with FastAPI, React, and shadcn/ui</strong>
 </p>
 
-**Go Rewrite (Go + Gin + GORM + React + Vite + Bun)**: https://github.com/ZyphrZero/react-go-admin
+**Go Rewrite (Go + Gin + GORM + MyGo Desktop + React + Vite + npm)**: https://github.com/ZyphrZero/react-go-admin
 
 <p>
   Boots out of the box with SQLite and manages migrations and seed data through explicit operational CLI commands. Ships with dual-token JWT authentication and toggleable self-registration, RBAC governance, request tracing and an audit log workbench, runtime system settings, file/image uploads, and opt-in Redis / MinIO / TaskIQ extensions.
